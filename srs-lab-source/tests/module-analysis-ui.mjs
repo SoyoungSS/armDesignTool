@@ -24,6 +24,7 @@ test('module analysis renders inline without navigating, including errors and ex
   };
   try{
     ModuleDesignPage.bind({render(){},go:page=>navigations.push(page),clear(){},apply(){},download:(...args)=>downloads.push(args)},'motion');
+    ModuleDesignPage.importModel(model);
     await new Promise(resolve=>setImmediate(resolve));
     const exportHTML=ModuleDesignPage.simulationHTML();
     assert.doesNotMatch(exportHTML,/pythonEnvironment|checkEnvironment|name="runtime"|name="estimate"/);

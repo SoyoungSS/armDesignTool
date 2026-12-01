@@ -37,7 +37,7 @@ python3 -m venv .venv-arm-sim
 | 环境变量 | 默认 / 用途 |
 |---|---|
 | `ARM_SIM_PYTHON` | 仿真 Python 可执行文件的**绝对路径**；生产部署明确指定，指定后不会因缺依赖切换到其他解释器 |
-| `ARM_SIM_RUNTIME_CHECKS` | `false`；只有字符串 `true` 开启生成器 `--runtime` 验证，由服务器决定 |
+| `ARM_SIM_RUNTIME_CHECKS` | MuJoCo 导出强制运行检查；其他目标仅字符串 `true` 请求额外运行验证，由服务器决定 |
 | `ARM_EXECUTION_MODE` | `local` 或 `agent` |
 | `ARM_AGENT_COMMAND` | agent 模式下桥接程序的可执行文件，建议绝对路径 |
 | `ARM_AGENT_ARGS` | 桥接程序参数的 JSON 字符串数组，不是 shell 命令 |
@@ -50,7 +50,7 @@ python3 -m venv .venv-arm-sim
 | `ARM_DEMO_RESULTS` | 三维模型/场景回放的预计算结果根目录；期望含 `viewer/worksheet/`、`viewer/fr3/` |
 | `WEB_ORIGIN` | 可选的已有分析接口跨域来源；网页与服务优先保持同源 |
 
-未设置 `ARM_SIM_PYTHON` 时仍保留开发用自动查找。生成超时当前为 180 秒、ZIP 打包为 60 秒；Agent 桥接开销也计入同一个执行超时。ZIP 用服务器 Python 本地打包，环境探测也在服务器本地执行，不经过 Agent。
+未设置 `ARM_SIM_PYTHON` 时仍保留开发用自动查找。生成超时当前为 600 秒、ZIP 打包为 60 秒；Agent 桥接开销也计入同一个执行超时。ZIP 用服务器 Python 本地打包，环境探测也在服务器本地执行，不经过 Agent。
 
 ```bash
 cd /srv/armDesignTool
@@ -167,7 +167,7 @@ npm test
 curl -fsS http://127.0.0.1:8787/api/execution
 ```
 
-分别以 local 和 agent 模式运行已有模型，核对分析结果和模型哈希；默认固定基座应无基座惯量缺项，运动刚体缺项仍应按规则估算或报告。分别检查 URDF、ROS1、MuJoCo、USD 的 manifest 状态。开启 `ARM_SIM_RUNTIME_CHECKS=true` 后再检验运行验证状态，离线 USD 生成不代表 Isaac Sim 的实际步进已经验收。
+分别以 local 和 agent 模式运行已有模型，核对分析结果和模型哈希；默认固定基座应无基座惯量缺项，运动刚体缺项仍应按规则估算或报告。分别检查 URDF、ROS1、MuJoCo、USD 的 manifest 状态。MuJoCo 导出必须检验运行验证 passed 状态，离线 USD 生成不代表 Isaac Sim 的实际步进已经验收。
 
 ## 5. 机械臂构型选择页面
 
@@ -336,3 +336,33 @@ scene.plan 结果是 schema_name=arm-scene-plan、schema_version=1.0，含 summa
 场景运行结束后 analyze 自动生成内嵌所有关节及末端曲线的 `reports/report.html`，每关节 `data/joint_modules/*_state.csv` 与 `*_actuators.csv`、全关节宽表、模组统计、字段字典和 SHA-256 索引。报告生成器仅使用 Python 标准库，复用已存在的 SVG，不需要 Agent 或再次运行 MuJoCo。
 
 `POST /api/scene-simulation/jobs/:id/exports` 接收空 JSON，从该任务已有实际运行目录补齐数据，返回更新后的 job；运行中的任务拒绝整理，同任务并发请求共用一次整理，整理过程中暂不下载 ZIP。旧任务可在页面点击“整理全关节 HTML 与 CSV”。成功/失败的物理结果保持原值，导出独立记录 exported/partial/failed。
+
+## 10. 用户确认构型与参数项目
+
+前端新模块 `dist/configuration-models.mjs` 复用 `shared/model/configuration.mjs` 和公共模型校验器；发布时需要完整携带 shared/model、shared/contracts 及相应固定静态路由，无额外 npm 依赖。选型 Agent 继续只输出候选；用户确认后由确定性模板生成参数草稿。草稿使用浏览器本地存储，跨浏览器/服务器迁移可下载“项目草稿 JSON”再恢复，不假设服务器具有多用户项目数据库。
+
+仿真登记额外保存来源公共模型哈希及 configuration。场景客户端发送 design_model_sha256 和可选 configuration_context，服务端匹配后才规划；旧无上下文的外部调用仍兼容，但不会替网页当前构型自动选择不匹配的导出。详见 ../configuration-model-handoff.md。
+
+## 11. 综合参数优化
+
+网页新增“综合参数优化”，调用同仓 `arm-parameter-optimization` 的确定性 Node.js CLI，复用已有三个分析内核；无需安装 SciPy/pymoo/Python，也不消耗 Agent 调用额度。部署需保留该 Skill、三个分析 Skill 和 shared 的相对目录。
+
+服务器可配置：
+
+- `ARM_OPTIMIZATION_STORAGE`：任务、报告和候选模型持久目录，默认仓库 `.runtime/parameter-optimizations`。服务用户须可写，重启后完成任务仍可读取；正在运行的任务标记中断，不伪造恢复计算。
+- `ARM_OPTIMIZATION_TIMEOUT_MS`：默认900000（15分钟），允许1000–3600000。单个服务器实例同时运行一个优化任务；取消会终止工作进程。
+
+其他 Agent 可直接提交 `POST /api/parameter-optimization/jobs`，轮询 `GET /api/parameter-optimization/jobs/:id`，并通过同一路径的 `/result`、`/csv`、`/report` 取得结果。`/model|draft|dh|adopt?candidate=ID`只交付精查通过的候选，`POST /cancel`取消任务。也可独立执行：
+
+```bash
+node arm-parameter-optimization/scripts/run.mjs --input request.json --output run/result.json --report-dir run
+```
+
+输入契约见 `arm-parameter-optimization/references/contract.md`。该接口不把自然语言当作已经计算的任务。网页默认task.mode=random，自动生成20条低速平滑工况（可设2–50条），所有候选共用同一批世界系轨迹与节拍，保存种子及批次指纹；无需手填坐标。manual兼容模式仍接收2–8个世界坐标任务点与节拍。轨迹JSON通过同一任务的/trajectories下载，完整逐轨迹分析以gzip压缩并由evidence-index.json索引。随机工况不证明实际场景任务覆盖。概念模式统一重估运动体质量，移动轴采用行程长的等效移动圆柱。没有模组能力数据时仅比较需求，不判定驱动通过。不得直接将客户端自动生成的测试工况称为用户实际场景验证。
+
+采纳时网页再次核对当前构型/参数与任务源快照，先通过/api/module-specs的prepare_only准备并校验三个Skill输入，成功后归档原版本、更新规格与模型并同步全部Skill输入、清空旧分析。准备失败不替换原工程；成功后各分析页面需重新计算，仿真模型仍需重新导出。服务仍需既有反向代理鉴权与访问控制，优化API本身不新增账号系统。
+
+
+模型交付使用 `generate-checked`，不能通过 `ARM_SIM_RUNTIME_CHECKS=false` 跳过 MuJoCo 验证。`ARM_SIM_MAX_REPAIRS` 为服务器设置，默认 2，可取 0–2；仅调整未明确指定的推断装配间隙，不改变轴系、限位、质量或碰撞范围。指定 `ARM_SIM_PYTHON` 时需在该解释器安装 `scripts/requirements-validation.txt` 中的 MuJoCo 运行依赖；依赖不足直接拒绝。开发环境自动查找增加 `.runtime/scene-python`。
+
+验收结果存于最终包 `report/export_acceptance.json`，含每格式结论、资源核验、停止原因及修复历史；相关报告保留在 `report/repair_history/`。未通过的包通过 `x-model-package-status: diagnostic` 标记，网页不自动下载；可手动下载诊断包并查看干涉，不能进入场景仿真。通过 MuJoCo、但 USD 等格式待验证时标记 partial，只能使用证书中已通过的格式。模型报告 API 增加 `/api/generated-models/<id>/acceptance`。旧模型若只有格式检查或 runtime pending，也需重新导出验收。

@@ -6,6 +6,7 @@ import {randomUUID,createHash} from 'node:crypto';
 import {executeAgentTask,runProcess} from './execution-adapter.mjs';
 import {codexReadiness} from './codex-runtime.mjs';
 import {sceneRoot,sceneModel,writeJSON,containedFile,validId,listSceneModels} from './scene-storage.mjs';
+import {assertSceneReady} from './scene-readiness.mjs';
 import {isConcept,conceptPolicy,completeConceptPlan} from './scene-policy.mjs';
 const skillDefault=fileURLToPath(new URL('../../arm-mujoco-task-sim',import.meta.url));
 const bridge=fileURLToPath(new URL('./adapters/codex-scene-bridge.mjs',import.meta.url));
@@ -53,6 +54,12 @@ export function validateSceneInput(raw,env=process.env){
   if(!['concept','strict'].includes(input.assumption_policy))throw error('未知的试算模式。');
   input.auto_run=input.assumption_policy==='concept'&&raw.auto_run===true;
   input.previous_job_id=raw.previous_job_id||null;if(input.previous_job_id&&!validId(input.previous_job_id))throw error('上一任务编号无效。');
+  if(raw.configuration_context!=null){
+    const c=raw.configuration_context;
+    if(!c||typeof c!=='object'||typeof c.decision_id!=='string'||!c.decision_id||c.decision_id.length>128||!Number.isInteger(c.revision)||c.revision<1||typeof c.model_sha256!=='string'||!/^[a-f0-9]{64}$/.test(c.model_sha256))throw error('当前构型与模型版本记录无效，请重新应用公共模型。');
+    input.configuration_context={decision_id:c.decision_id,revision:c.revision,model_sha256:c.model_sha256};
+  }
+  if(raw.design_model_sha256!=null){if(typeof raw.design_model_sha256!=='string'||!/^[a-f0-9]{64}$/.test(raw.design_model_sha256))throw error('公共模型指纹无效，请重新应用模型。');input.design_model_sha256=raw.design_model_sha256;}
   input.mode='headless';input.presentation='browser_replay';
   return input;
 }
@@ -112,11 +119,18 @@ async function failJob(job,err){
   try{job.result??={measured:null,limitations:['执行未完成，请查看错误与实际诊断文件。'],artifacts:await artifacts(path.join(job.directory,'project'))};}catch{}
   job.error=job.controller?.signal.aborted?'已取消当前场景任务。':String(err.message).slice(0,2000);await stage(job,job.controller?.signal.aborted?'cancelled':'failed',job.error);}
 export async function createScenePlan(raw,env=process.env){
-  assertAvailable();const input=validateSceneInput(raw,env),health=await sceneStatus(env);
-  if(!health.configured)throw error(health.message,'AGENT_NOT_CONFIGURED');
-  if(!input.model_id&&isConcept(input)){const latest=(await listSceneModels(env))[0];if(latest){input.model_id=latest.id;input.model_selection='latest_generated';}}
+  assertAvailable();const input=validateSceneInput(raw,env);
+  const matchesConfiguration=metadata=>(!input.design_model_sha256||metadata.design_model_sha256===input.design_model_sha256)&&(!input.configuration_context||(metadata.configuration?.decision_id===input.configuration_context.decision_id&&metadata.configuration?.revision===input.configuration_context.revision&&metadata.design_model_sha256===input.configuration_context.model_sha256));
+  if(!input.model_id&&isConcept(input)){const latest=(await listSceneModels(env)).find(metadata=>matchesConfiguration(metadata)&&metadata.simulation_ready);if(latest){input.model_id=latest.id;input.model_selection='latest_generated';}}
   const model=input.model_id?await sceneModel(input.model_id,env):null;
-  let previous=null;if(input.previous_job_id){try{const prior=await getSceneJob(input.previous_job_id,env);previous={id:prior.id,input:prior.input,plan:prior.plan,result_summary:prior.result?.measured??null};}catch{input.previous_context_unavailable=true;}}
+  if((input.configuration_context||input.design_model_sha256)&&(!model||!matchesConfiguration(model.metadata))){const blocked=(await listSceneModels(env)).find(matchesConfiguration);if(blocked&&!blocked.simulation_ready)throw error('当前模型检查未通过：'+blocked.simulation_blockers.join('；')+'。请修复并重新导出。');throw error('当前构型或参数版本尚无匹配的 MuJoCo 导出模型。请应用公共模型并重新导出，不能使用其他构型的历史模型。');}
+  if(model)assertSceneReady(model);
+  if(!model&&!input.model_id&&isConcept(input)){
+    const blocked=(await listSceneModels(env)).find(matchesConfiguration);
+    if(blocked)throw error('当前模型检查未通过：'+blocked.simulation_blockers.join('；')+'。生成包仅供诊断/3D查看，请修复并重新导出。');
+  }
+  const health=await sceneStatus(env);if(!health.configured)throw error(health.message,'AGENT_NOT_CONFIGURED');
+  let previous=null;if(input.previous_job_id){try{const prior=await getSceneJob(input.previous_job_id,env);if(prior.input.model_id===input.model_id)previous={id:prior.id,input:prior.input,plan:prior.plan,result_summary:prior.result?.measured??null};else input.previous_context_ignored='different_model_version';}catch{input.previous_context_unavailable=true;}}
   assertAvailable();
   const job={id:randomUUID(),input,model,previous,env,created_at:new Date().toISOString(),events:[],controller:new AbortController()};
   job.directory=path.join(sceneRoot(env),'jobs',job.id);jobs.set(job.id,job);
@@ -151,10 +165,12 @@ async function artifacts(root,prefix=''){
 export async function runSceneJob(id,approval,env=process.env){
   assertAvailable();const job=await getSceneJob(id,env);
   if(job.status!=='ready'||!job.plan?.ready_to_run||approval?.plan_sha256!==job.plan_sha256)throw error('请先审阅当前完整方案，再点击按方案运行。');
+  if(job.input.model_id){job.model=await sceneModel(job.input.model_id,env);assertSceneReady(job.model);}
   return startSceneRun(job,'reviewed_plan');
 }
 async function startSceneRun(job,authorization){
   const env=job.env;
+  if(job.input.model_id){job.model=await sceneModel(job.input.model_id,env);assertSceneReady(job.model);}
   job.controller=new AbortController();job.error=null;
   const project=path.join(job.directory,'project'),skill=path.resolve(env.ARM_SCENE_SKILL_DIR||skillDefault);
   const evidence={action:authorization==='delegated_concept_defaults'?'收到允许常规补齐并自动执行的概念试算请求':'收到确认当前方案并启动运行的 API 请求',authorization_type:authorization,at:new Date().toISOString(),plan_sha256:job.plan_sha256,input:job.input,approved_plan:job.plan,previous_task:job.previous??null,assumption_policy:conceptPolicy(job.input,env,job.previous?.plan),mode:'headless',presentation:'browser_replay'};

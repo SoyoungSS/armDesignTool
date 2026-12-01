@@ -43,7 +43,9 @@ else:
           density_kg_m3:2000,python_environment:'browser-must-not-select',runtime:!runtime});
         assert.equal(result.archive.subarray(0,2).toString(),'PK');
         const args=JSON.parse(await readFile(log));
+        assert.equal(args[1],'generate-checked');
         assert.equal(args.includes('--runtime'),runtime);
+        assert.equal(result.packageStatus,'diagnostic','missing acceptance certificate is never a usable export');
       }
     }
   }finally{

@@ -301,6 +301,7 @@ export function reportMarkdown(r) {
   const f=v=>v===null?'—':typeof v==='number'?v.toPrecision(9):String(v).replaceAll('|','\\|').replaceAll('\n',' ');
   const statuses={not_sized:'待选型',exceeds_capacity:'超限',satisfies_checked_cases:'已检查工况满足',capacity_conditions_unknown:'连续能力适用条件待确认'};
   let text=`# 机械臂静力学校核报告\n\n模型：${f(r.normalized_input.model.name)}\n\n内核：${r.engine_version}；输入 SHA-256：${r.input_sha256}\n\n`;
+  if(r.design_model_info?.configuration){const c=r.design_model_info.configuration;text+=`构型：${f(c.template_id)}；关节序列：${f(c.joint_sequence)}；版本：${c.revision}；确认记录：${f(c.decision_id)}\n\n`;}
   text+='结果用于已检查姿态与搜索范围内的静态驱动初选。未证明全局最大值，未检查碰撞、热保持或结构强度。\n\n';
   text+=`基座坐标系重力 / m/s²：${JSON.stringify(r.normalized_input.gravity_m_s2)}\n\n`;
   if(r.normalized_input.installation)text+=`世界重力及基座安装姿态（Rz(yaw)Ry(pitch)Rx(roll)，rad）：${JSON.stringify(r.normalized_input.installation)}\n\n`;

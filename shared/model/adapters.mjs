@@ -7,7 +7,7 @@ function prepare(request,required,allowed){
   validateContract('analysis-request',request);
   for(const key of Object.keys(request.options))if(!allowed.includes(key))invalid('$.options.'+key,'unknown or model-owned field');
   const audit=validateDesignModel(request.design_model,{require:required});
-  const metadata={design_model:{schema_name:request.design_model.schema_name,schema_version:request.design_model.schema_version,provenance:structuredClone(request.design_model.provenance),capabilities:audit.capabilities,joint_ids:request.design_model.joints.map(j=>({id:j.id,name:j.name})),assumptions:audit.assumptions},normalization_assumptions:audit.assumptions};
+  const metadata={design_model:{schema_name:request.design_model.schema_name,schema_version:request.design_model.schema_version,provenance:structuredClone(request.design_model.provenance),...(request.design_model.configuration?{configuration:structuredClone(request.design_model.configuration)}:{}),capabilities:audit.capabilities,joint_ids:request.design_model.joints.map(j=>({id:j.id,name:j.name})),assumptions:audit.assumptions},normalization_assumptions:audit.assumptions};
   return {m:request.design_model,metadata};
 }
 export function toStaticsRequest(request){

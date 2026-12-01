@@ -19,7 +19,8 @@ try{
   await test('shared browser geometry resolves through compatibility re-export and allowlist',async()=>{
     const entry=new URL('/workspace-kinematics.mjs',url),text=await (await fetch(entry)).text();const relative=text.match(/from '([^']+)'/)[1];
     const response=await fetch(new URL(relative,entry));assert.equal(response.status,200);assert.match(await response.text(),/export function forward/);
-    assert.equal((await fetch(url+'/shared/contracts/schemas.mjs')).status,404);
+    assert.equal((await fetch(url+'/shared/contracts/schemas.mjs')).status,200);
+    assert.equal((await fetch(url+'/shared/model/adapters.mjs')).status,404);
     assert.equal((await fetch(url+'/shared/kinematics/other.mjs')).status,404);
   });
   await test('each model selector example runs all three Skills with a shared model',async()=>{

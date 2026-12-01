@@ -1,4 +1,5 @@
 import {validateContract,invalid} from '../contracts/validate.mjs';
+import {assertModelConfiguration} from './configuration.mjs';
 const unique=(values,path)=>{if(new Set(values).size!==values.length)invalid(path,'duplicate identifier');};
 function psd(A,path){
   const scale=Math.max(...A.flat().map(Math.abs),1e-30),a=A.map(r=>r.map(x=>x/scale)),eps=1e-10;
@@ -18,6 +19,7 @@ export function validateInertia(I,mass,path){
 export function validateDesignModel(model,{require:required='geometry'}={}){
   validateContract('design-model',model);
   unique(model.joints.map(j=>j.id),'$.joints.id');unique(model.joints.map(j=>j.name),'$.joints.name');
+  try{assertModelConfiguration(model);}catch(error){invalid('$.configuration',error.message);}
   const jointIds=new Set(model.joints.map(j=>j.id));
   const linkIds=new Set(['base_link',...model.joints.map(j=>j.id+'_link')]);
   for(const key of Object.keys(model.simulation_dimensions?.joints??{}))if(!jointIds.has(key))invalid('$.simulation_dimensions.joints.'+key,'unknown joint ID');

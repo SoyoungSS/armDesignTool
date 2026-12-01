@@ -10,8 +10,8 @@ const building=new Map();
 const json=file=>readFile(file,'utf8').then(JSON.parse);
 export async function generatedModelList(env=process.env){return (await listSceneModels(env)).map(model=>({...model,viewer_url:`/api/generated-models/${model.id}/viewer`,report_url:`/api/generated-models/${model.id}/validation`}));}
 export async function generatedModelReport(id,report,env=process.env){
-  if(!['validation','manifest'].includes(report))throw Error('Unsupported model report');
-  const model=await sceneModel(id,env);return json(await containedFile(model.directory,`report/${report}.json`));
+  if(!['validation','manifest','acceptance'].includes(report))throw Error('Unsupported model report');
+  const model=await sceneModel(id,env);return json(await containedFile(model.directory,`report/${report==='acceptance'?'export_acceptance':report}.json`));
 }
 export async function generatedModelViewer(id,env=process.env){
   const model=await sceneModel(id,env),scene=await containedFile(model.directory,model.metadata.entry);

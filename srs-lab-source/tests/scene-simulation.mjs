@@ -30,11 +30,18 @@ test('approved scene runs the real Skill, loads and replay',{timeout:120000},asy
  try{
  const raw={schema_version:'1.0',model:{name:'ScenePhysicsTest',joints:[{name:'J1',type:'revolute',origin:{xyz_m:[0,0,.1],rpy_rad:[0,0,0]},axis:[0,0,1],limits:[-1,1],components:[{name:'link',mass_kg:1,com_m:[0,0,.05],inertia_frame:'link',inertia_kg_m2:[[.01,0,0],[0,.01,0],[0,0,.01]]}]}],tip:{xyz_m:[0,0,.15],rpy_rad:[0,0,0]}},physics:{fixed_base_massless:true},drives:{J1:{effort:10,velocity:1}},export:{mode:'strict',targets:['mujoco']}};
  const input=path.join(root,'model.json'),output=path.join(root,'generated');await writeFile(input,JSON.stringify(raw));
- const generator=fileURLToPath(new URL('../../arm-sim-model-generator/scripts/generate.py',import.meta.url));const generated=spawnSync(python,[generator,'generate','--input',input,'--output',output],{encoding:'utf8',timeout:30000});assert.equal(generated.status,0,generated.stderr+generated.stdout);
+ const generator=fileURLToPath(new URL('../../arm-sim-model-generator/scripts/generate.py',import.meta.url));const generated=spawnSync(python,[generator,'generate','--input',input,'--output',output,'--runtime'],{encoding:'utf8',timeout:30000});assert.equal(generated.status,0,generated.stderr+generated.stdout);
  const attempt=JSON.parse(await readFile(path.join(output,'latest_attempt.json'))),model=await registerSceneModel(attempt.run_directory,{name:'one joint test'},env);assert.ok(model.id);assert.equal((await listSceneModels(env)).length,1);
+ const context={decision_id:'test-decision',revision:1,model_sha256:'c'.repeat(64)};
+ await assert.rejects(createScenePlan({description:'不可混用旧模型',model_id:model.id,configuration_context:context},env),/尚无匹配/);
  const viewerMetadata=await generatedModelList(env);assert.equal(viewerMetadata[0].id,model.id);
- const metadataPath=path.join(env.ARM_SCENE_STORAGE,'models',model.id,'metadata.json');const savedMetadata=JSON.parse(await readFile(metadataPath));savedMetadata.mujoco_status='failed';await writeFile(metadataPath,JSON.stringify(savedMetadata));
+ const metadataPath=path.join(env.ARM_SCENE_STORAGE,'models',model.id,'metadata.json');
+ const manifestPath=path.join(env.ARM_SCENE_STORAGE,'models',model.id,'model/report/manifest.json'),originalManifest=await readFile(manifestPath,'utf8'),failedManifest=JSON.parse(originalManifest);failedManifest.targets.mujoco.status='failed';failedManifest.targets.mujoco.collision_validation='failed';await writeFile(manifestPath,JSON.stringify(failedManifest));
  const view=await generatedModelViewer(model.id,env);assert.equal(view.frames.length,2);assert.equal(view.joints.length,1);assert.ok(view.geoms.length>0);assert.equal(view.export_status,'failed');assert.deepEqual(await generatedModelViewer(model.id,env),view);
+ assert.equal((await listSceneModels(env))[0].simulation_ready,false);
+ await assert.rejects(createScenePlan({description:'失败模型不能调用 Agent',model_id:model.id}, {...env,ARM_SCENE_AGENT_COMMAND:'/definitely-not-an-agent'}),/模型检查未通过/);
+ await assert.rejects(createScenePlan({description:'失败模型不能自动选取'},env),/模型检查未通过/);
+ await writeFile(manifestPath,originalManifest);assert.equal((await listSceneModels(env))[0].simulation_ready,true);
  const job=await createScenePlan({description:'保持初始姿态，无工具物体，单次试验',model_id:model.id,cycles:1,max_time_s:.4},env),plan=await waitJob(job.id,env);assert.equal(plan.status,'ready');await assert.rejects(runSceneJob(job.id,{plan_sha256:'wrong'},env),/审阅/);
  await runSceneJob(job.id,{plan_sha256:plan.plan_sha256},env);const finished=await waitJob(job.id,env);assert.equal(finished.status,'completed',JSON.stringify(finished));assert.equal(finished.result.measured.status,'passed');assert.ok(finished.result.preparation_notes.includes('准备阶段尚未执行仿真'));assert.ok(!finished.result.limitations.some(note=>note.includes('尚未执行仿真')));assert.equal(finished.result.measured.evaluation.cycles_completed,1);assert.ok(finished.result.measured.samples>1);assert.equal(finished.result.load_spectrum.status,'exported');assert.equal(finished.result.replay_available,true,finished.result.replay_error);
  const automatic=await createScenePlan({description:'repair-once',auto_run:true}, {...env,ARM_SCENE_MAX_SIM_SECONDS:'.4'});
@@ -48,5 +55,10 @@ test('approved scene runs the real Skill, loads and replay',{timeout:120000},asy
  const html=await readFile(await sceneArtifact(job.id,finished.result.run_path+'/'+finished.result.joint_exports.html,env),'utf8');assert.match(html,/data:image\/svg\+xml;base64,/);assert.match(html,/data-joint="J1"/);
  const perJoint=await readFile(await sceneArtifact(job.id,finished.result.run_path+'/'+entry.state_csv,env),'utf8');assert.match(perJoint,/position_deg/);assert.match(perJoint,/force_x_N/);
  const refreshed=await refreshSceneExports(job.id,env);assert.deepEqual(refreshed.result.measured,finished.result.measured);assert.equal(refreshed.status,'completed');assert.equal(refreshed.result.joint_exports.status,'exported');
+ const matchingMetadata=JSON.parse(await readFile(metadataPath));Object.assign(matchingMetadata,{configuration:{decision_id:context.decision_id,revision:1},design_model_sha256:context.model_sha256});await writeFile(metadataPath,JSON.stringify(matchingMetadata));
+ const matching=await createScenePlan({description:'同构型模型',cycles:1,max_time_s:.4,configuration_context:context},env);const matchingPlan=await waitJob(matching.id,env);assert.equal(matchingPlan.input.model_id,model.id);assert.equal(matchingPlan.status,'ready');
+ await assert.rejects(createScenePlan({description:'错误参数版本',model_id:model.id,configuration_context:{...context,revision:2}},env),/尚无匹配/);
+ const other=await registerSceneModel(attempt.run_directory,{name:'different export'},env);
+ const next=await createScenePlan({description:'不同模型不继承旧控制器',model_id:other.id,previous_job_id:job.id,cycles:1,max_time_s:.4},env);await waitJob(next.id,env);assert.equal((await getSceneJob(next.id,env)).previous,null);assert.equal((await getSceneJob(next.id,env)).input.previous_context_ignored,'different_model_version');
  }finally{await rm(root,{recursive:true,force:true});}
 });

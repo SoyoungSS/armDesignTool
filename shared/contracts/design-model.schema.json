@@ -577,6 +577,104 @@
       },
       "required": [],
       "additionalProperties": false
+    },
+    "configuration": {
+      "type": "object",
+      "properties": {
+        "decision_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "confirmed_at": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "template_id": {
+          "enum": [
+            "serial6",
+            "srs7",
+            "scara4",
+            "cartesian3",
+            "custom_serial"
+          ]
+        },
+        "topology": {
+          "const": "serial"
+        },
+        "joint_sequence": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "source": {
+          "enum": [
+            "user_selection",
+            "manual_template"
+          ]
+        },
+        "candidate_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "candidate_name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "selection_input_sha256": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "deployment": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2048
+        },
+        "parameter_mode": {
+          "enum": [
+            "concept",
+            "manual"
+          ]
+        },
+        "parameters": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "number"
+          }
+        },
+        "modified_geometry": {
+          "type": "boolean"
+        },
+        "edited_fields": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048
+          },
+          "minItems": 0,
+          "maxItems": 1000
+        }
+      },
+      "required": [
+        "decision_id",
+        "confirmed_at",
+        "template_id",
+        "topology",
+        "joint_sequence",
+        "revision",
+        "source",
+        "parameter_mode"
+      ],
+      "additionalProperties": false
     }
   },
   "required": [

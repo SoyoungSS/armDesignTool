@@ -53,3 +53,5 @@ node /tmp/statics-bundle/arm-statics-parametric/scripts/run.mjs --input /tmp/sta
 轨迹第一阶段请求为 `arm-motion-request` 1.0，Schema 见 contracts/motion-request.schema.json。其轨迹生成与状态分析已实现，和原 P0 仅定义的未来载荷契约区分。
 
 可选 `simulation_dimensions` 保存仿真生成器使用的概念外壳尺寸（links/joints/base/flange/rules/appearance）。joints 以公共关节 ID 为键，links 以 `base_link` 或 `<关节ID>_link` 为键；网页导出适配器映射到实际导出名称。该字段不改变 FK、质量或惯量，不参与空间计算。几何尺寸仍由模型生成 Skill 检查，不能当作额定电机尺寸。
+
+公共模型可选 `configuration` 字段记录用户确认 ID、模板、关节序列、版本及概念参数来源。`shared/model/configuration.mjs` 提供六轴、七轴 SRS、SCARA、直角坐标和自定义串联的草稿/模型转换及拓扑校验；不支持的机构仅保存草稿。流程及支持范围见 [构型联动](../docs/configuration-model-handoff.md)。

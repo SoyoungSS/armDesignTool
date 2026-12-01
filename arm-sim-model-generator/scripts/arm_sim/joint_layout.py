@@ -97,7 +97,19 @@ def apply_layout(n,g,make_part):
         side=0. if coaxial else radial_extent+clearance+lb/2
         bcenter=B*side
         projected_b=abs(dot)*lb/2+math.sqrt(max(0.,1-dot*dot))*rb
-        required=la/2+projected_b+clearance+float(direction@bcenter)
+        support_envelope=projected_b+float(direction@bcenter)
+        if not coaxial:
+            # The support/lug are material, not merely a motor-cylinder envelope.
+            # Include their complete radial width before locating the upstream stator.
+            support_width=rb*.22
+            support_outer=rb*.95+support_width/math.sqrt(2)+clearance
+            support_projection=float(direction@B)
+            radial_projection=math.sqrt(max(0.,1-support_projection*support_projection))
+            support_tip=support_outer*radial_projection+side*support_projection/2+support_width*radial_projection/2+side*abs(support_projection)/2
+            lug_width=min(support_width,lb*.4)
+            lug_tip=support_outer*radial_projection+side*support_projection+lug_width*abs(support_projection)/2
+            support_envelope=max(support_envelope,support_tip,lug_tip)
+        required=la/2+support_envelope+clearance
         spec=n['dimensions'].get('joints',{}).get(a['name'],{})
         retreat=dimension(spec,'module_retreat_m',max(required,la/2+clearance))
         if retreat<required-1e-10: raise InputError(a['name']+': module_retreat_m too small for motor-envelope clearance; minimum '+str(required))
@@ -173,7 +185,7 @@ def apply_layout(n,g,make_part):
         result['pairs'].append({'joints':[a['name'],b['name']],'template':kind,'retreat_m':retreat,'required_retreat_m':required,'available_axial_length_m':abs(projection)*.85,
             'direction_local':direction.tolist(),'bend_side_offset_m':side,'shaft_stop_before_axis_m':stop,'source':'explicit' if any(k.startswith('module_retreat_') for k in spec) else 'inferred',
             'fixed_owners':[a['parent'],b['parent']],'output_owners':[a['child'],b['child']],
-            'joint_frames_unchanged':True,'mass_properties_reassigned':False})
+            'joint_frames_unchanged':True,'mass_properties_reassigned':False,'support_envelope_included':not coaxial})
         consumed.add(a['name'])
     for j in js:
         spec=n['dimensions'].get('joints',{}).get(j['name'],{})

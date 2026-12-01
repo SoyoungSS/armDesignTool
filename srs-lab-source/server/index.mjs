@@ -11,6 +11,7 @@ import { executeSkill, executionConfiguration, AGENT_PROTOCOL } from './executio
 import {sceneStatus,listSceneModels,createScenePlan,sceneJobSnapshot,runSceneJob,cancelSceneJob,sceneArtifact,sceneArchive,refreshSceneExports} from './scene-simulation.mjs';
 import {generatedModelList,generatedModelViewer,generatedModelReport} from './generated-models.mjs';
 import {selectionStatus,selectConfiguration} from './configuration-selection.mjs';
+import {startOptimization,optimizationJob,cancelOptimization,optimizationDownload,optimizationInput} from './parameter-optimization.mjs';
 import { prepareRequests } from './module-specs.mjs';
 import { combineResults } from '../dist/module-specifications.mjs';
 import { hash } from '../../arm-kinematics-dynamics/scripts/lib/analyze.mjs';
@@ -75,6 +76,10 @@ const server = http.createServer(async (req, res) => {
       return;
     }
     // Fixed allowlist; load the same bundled geometry version as the selected workspace Skill.
+    const configurationAssets=new Set(['/shared/model/configuration.mjs','/shared/model/design-model.mjs','/shared/contracts/schemas.mjs','/shared/contracts/validate.mjs']);
+    if(configurationAssets.has(url.pathname)){
+      try{const data=await readFile(path.resolve(WEB_DIR,'../..','.'+url.pathname));res.writeHead(200,{'content-type':'text/javascript; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff'});res.end(data);}catch{respond(res,503,{ok:false,error:'CONFIGURATION_TEMPLATES_UNAVAILABLE'},requestId);}return;
+    }
     if(url.pathname==='/shared/kinematics/serial.mjs'){
       try{const data=await readFile(path.resolve(WORKSPACE_DIR,'../shared/kinematics/serial.mjs'));res.writeHead(200,{'content-type':'text/javascript; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff'});res.end(data);}catch{respond(res,503,{ok:false,error:'SHARED_GEOMETRY_UNAVAILABLE'},requestId);}return;
     }
@@ -110,6 +115,8 @@ const server = http.createServer(async (req, res) => {
     }
     whitelist.set('/module-design-page.mjs','module-design-page.mjs');
     whitelist.set('/configuration-selection-page.mjs','configuration-selection-page.mjs');
+    whitelist.set('/configuration-models.mjs','configuration-models.mjs');
+    whitelist.set('/parameter-optimization-page.mjs','parameter-optimization-page.mjs');
     whitelist.set('/scene-simulation-page.mjs','scene-simulation-page.mjs');
     whitelist.set('/generated-model-view.mjs','generated-model-view.mjs');
     whitelist.set('/module-specifications.mjs','module-specifications.mjs');
@@ -130,12 +137,28 @@ const server = http.createServer(async (req, res) => {
   if(req.method==='GET'&&(url.pathname==='/api/generated-models'||url.pathname.startsWith('/api/generated-models/'))){
     try{
       if(url.pathname==='/api/generated-models'){respond(res,200,{models:await generatedModelList()},requestId);return;}
-      const route=/^\/api\/generated-models\/([a-f0-9-]{36})\/(viewer|validation|manifest)$/.exec(url.pathname);
+      const route=/^\/api\/generated-models\/([a-f0-9-]{36})\/(viewer|validation|manifest|acceptance)$/.exec(url.pathname);
       if(!route){respond(res,404,{ok:false,error:'MODEL_NOT_FOUND'},requestId);return;}
       const result=route[2]==='viewer'?await generatedModelViewer(route[1]):await generatedModelReport(route[1],route[2]);
       respond(res,200,result,requestId);
     }catch(error){respond(res,error.code==='ENOENT'?404:500,{ok:false,error:'MODEL_VIEW_FAILED',detail:error.message},requestId);}
     return;
+  }
+  if(url.pathname.startsWith('/api/parameter-optimization/')){
+    try{
+      if(req.method==='POST'&&url.pathname==='/api/parameter-optimization/jobs'){
+        if((req.headers['content-type']||'').split(';')[0].trim()!=='application/json'){respond(res,415,{ok:false,error:'UNSUPPORTED_MEDIA_TYPE'},requestId);return;}
+        let input;try{input=JSON.parse(await readBody(req));}catch{respond(res,400,{ok:false,error:'请输入有效 JSON'},requestId);return;}
+        respond(res,202,{ok:true,job:await startOptimization(input)},requestId);return;
+      }
+      const route=/^\/api\/parameter-optimization\/jobs\/([a-f0-9-]{36})(?:\/(cancel|input|result|csv|report|trajectories|model|draft|dh|adopt))?$/.exec(url.pathname);
+      if(!route){respond(res,404,{ok:false,error:'NOT_FOUND'},requestId);return;}
+      if(req.method==='POST'&&route[2]==='cancel'){respond(res,200,{ok:true,job:await cancelOptimization(route[1])},requestId);return;}
+      if(req.method!=='GET'){respond(res,405,{ok:false,error:'METHOD_NOT_ALLOWED'},requestId);return;}
+      if(!route[2]){respond(res,200,{ok:true,job:await optimizationJob(route[1])},requestId);return;}
+      if(route[2]==='input'){respond(res,200,{ok:true,input:await optimizationInput(route[1])},requestId);return;}
+      const file=await optimizationDownload(route[1],route[2],url.searchParams.get('candidate'));res.writeHead(200,{'content-type':file.type,'content-disposition':`attachment; filename="${file.name}"`,'cache-control':'no-store','x-content-type-options':'nosniff'});res.end(file.data);return;
+    }catch(error){respond(res,error.code==='BUSY'?409:error.code==='NOT_FOUND'?404:error.code==='INVALID_INPUT'?422:500,{ok:false,error:error.code??'OPTIMIZATION_FAILED',detail:error.message},requestId);return;}
   }
   if(url.pathname.startsWith('/api/scene-simulation/')){
     try{
@@ -215,6 +238,11 @@ const server = http.createServer(async (req, res) => {
         'content-length':result.archive.length,
         'cache-control':'no-store',
         'x-simulation-targets':JSON.stringify(result.targets),
+        'x-model-package-status':result.packageStatus,
+        'x-model-repair-attempts':String(Math.max(0,(result.acceptance?.attempts?.length??1)-1)),
+        'x-model-acceptance-stop':result.acceptance?.stop_reason??'unknown',
+        'x-scene-model-ready':String(result.sceneModel?.simulation_ready??false),
+        ...(result.sceneModel?{'x-model-validation-url':'/api/generated-models/'+result.sceneModel.id+'/validation'}:{}),
         ...(result.sceneModel?{'x-scene-model-id':result.sceneModel.id}:{}),
       });
       res.end(result.archive);

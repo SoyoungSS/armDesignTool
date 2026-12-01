@@ -50,6 +50,16 @@ python scripts/generate.py validate --output "OUTPUT"
 
 每条命令记录退出码与JSON输出；生成完成后先读OUTPUT/latest_attempt.json取得run_directory。存在顶层error、running或缺关键报告时按失败/未完成处理，不选旧成功run。要求MuJoCo运行检查且依赖具备时，两条命令均加--runtime；否则明确待验证。
 
+网页交付与要求“可直接仿真”的模型使用验收入口：
+
+```sh
+python scripts/generate.py generate-checked --input "REQUEST.json" --output "OUTPUT" --targets urdf mujoco --max-repairs 2
+```
+
+`generate-checked` 对 MuJoCo 强制实际运行检查，不能用关闭 `--runtime` 绕过。先检查装配/碰撞，通过后才运行物理验证。最多两次自动修复仅调整未显式指定的概念装配间隙（4 / 6 mm），同时重新生成视觉与碰撞零件，保留原始输入、各轮报告和受保护参数指纹。显式间隙、轴系、限位、质量/惯量、驱动、碰撞过滤与验收范围不自动修改；不支持的干涉或运行检查失败停止修复。
+
+最终读取 `report/export_acceptance.json`：只有 accepted 且资源清单核验通过，才能交付证书中 accepted_targets 对应格式；MuJoCo 还必须 scene_ready=true。部分格式通过要逐项说明。rejected、证书缺失、runtime pending 均不能作为可仿真模型交付，仅可提供明确标注的诊断包。`report/repair_history` 保存各次证据。有限姿态与运行检查不是全关节空间或用户任务验收。
+
 ### Step 4 分项判读并修复
 
 读实际run的report/manifest.json、validation.json与load_handoff.json，按目标分别检查generated、static_checks、装配、碰撞、runtime_validation；载荷分析还按[全关节测点交接](references/load-handoff.md)核对活动/fixed连接、惯量、驱动与传感器；详细字段和失败处理见[验收判读](references/operation-guide.md#4-按证据判断不合并不同验收范围)。pending、needs_review、not_evaluated、缺失字段均不能写成通过。

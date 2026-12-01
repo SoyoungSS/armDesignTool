@@ -43,7 +43,7 @@ export function combineResults(model,modelHash,results){
       bending_moment_peak_Nm:load.bending_moment_peak_Nm,
     };
   });
-  const worksheetLayout=rows.length===7&&rows.every((row,i)=>row.name==='J'+(i+1)&&row.type==='revolute');
+  const worksheetLayout=!model.configuration&&rows.length===7&&rows.every((row,i)=>row.name==='J'+(i+1)&&row.type==='revolute');
   const groups=worksheetLayout?[rows.slice(0,1),rows.slice(1,4),rows.slice(4)].map(group=>({
     joints:group.map(joint=>joint.name),
     holding_effort_abs:Math.max(...group.map(joint=>joint.holding_effort_abs)),
@@ -52,7 +52,7 @@ export function combineResults(model,modelHash,results){
     speed_peak_abs:Math.max(...group.map(joint=>joint.speed_peak_abs)),
   })):[];
   return {
-    schema_name:'arm-module-requirements',schema_version:'1.0',model_name:model.name,design_model_sha256:modelHash,
+    schema_name:'arm-module-requirements',schema_version:'1.0',model_name:model.name,design_model_sha256:modelHash,...(model.configuration?{configuration:model.configuration}:{}),
     sources:Object.fromEntries(Object.entries(results).map(([key,value])=>[key,{input_sha256:value.input_sha256,engine_version:value.engine_version}])),
     workspace:{mode:workspace.mode,sample_count:workspace.summary.point_count,bounds_base_m:workspace.summary.bounds_base_m},
     cycle:{duration_s:motion.summary.duration_s,sample_count:motion.summary.sample_count,constraint_status:motion.summary.constraint_status},

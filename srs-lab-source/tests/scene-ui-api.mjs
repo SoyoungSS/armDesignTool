@@ -60,3 +60,33 @@ test('scene page sends description and unknowns then shows the same-page plan st
   assert.equal(location.hash,'#sorting');assert.match(nodes.content.innerHTML,/需要补充信息/);
  }finally{for(const [key,value] of Object.entries(original)){if(value===undefined)delete globalThis[key];else globalThis[key]=value;}}
 });
+
+test('scene UI binds submissions to the applied model and blocks a historical ready plan after switching revisions',async()=>{
+ const original={document:globalThis.document,location:globalThis.location,fetch:globalThis.fetch,window:globalThis.window,sessionStorage:globalThis.sessionStorage};
+ const context={active:true,ready:false,decision_id:'confirmed-scara',revision:2,model_sha256:'a'.repeat(64)};
+ const model={simulation_ready:true,id:'00000000-0000-0000-0000-000000000002',name:'current-scara',configuration:{decision_id:context.decision_id,revision:2},design_model_sha256:context.model_sha256};
+ const nodes={},controls=[{name:'description',value:'往返搬运'},{name:'model_id',value:''},{name:'cycles',value:''},{name:'max_time_s',value:''}];let posts=[];
+ const node=id=>({elements:id==='sceneForm'?controls:undefined,textContent:'',get innerHTML(){return this.html??'';},set innerHTML(value){this.html=value;if(id==='content')for(const m of value.matchAll(/id="([^"]+)"/g))nodes[m[1]]=node(m[1]);}});
+ nodes.content=node('content');
+ globalThis.document={getElementById:id=>nodes[id]??null};globalThis.location={hash:'#sorting'};
+ globalThis.sessionStorage={getItem:()=>null,setItem(){}};
+ globalThis.window={ResultViewer:{closeViewer(){}},ModuleDesignPage:{modelContext:()=>context}};
+ globalThis.fetch=async(url,options)=>{
+  if(!options)return {ok:true,json:async()=>url.endsWith('/models')?{models:[model,{...model,id:'old',name:'historical-seven-axis',design_model_sha256:'b'.repeat(64)}]}:{configured:true}};
+  posts.push({url,input:JSON.parse(options.body)});
+  return {ok:true,json:async()=>({ok:true,job:{id:'00000000-0000-0000-0000-000000000003',status:'ready',model,events:[],plan_sha256:'plan',plan:{summary:'test',ready_to_run:true,phases:[],physics:[],assumptions:[],missing_inputs:[],limitations:[],sources_read:[],success_criteria:[]}}})};
+ };
+ try{
+  const {SceneSimulationPage:page}=await import('../dist/scene-simulation-page.mjs?configuration-matching');
+  nodes.content.innerHTML=page.html();page.bind({go(){}});await new Promise(resolve=>setImmediate(resolve));
+  await nodes.sceneForm.onsubmit({preventDefault(){}});assert.equal(posts.length,0);assert.match(nodes.content.innerHTML,/尚未准备完成/);
+  context.ready=true;nodes.content.innerHTML=page.html();page.bind();
+  assert.match(nodes.content.innerHTML,/current-scara/);assert.doesNotMatch(nodes.content.innerHTML,/historical-seven-axis/);
+  await nodes.sceneForm.onsubmit({preventDefault(){}});
+  assert.equal(posts.length,1);assert.equal(posts[0].input.design_model_sha256,context.model_sha256);
+  assert.deepEqual(posts[0].input.configuration_context,{decision_id:context.decision_id,revision:2,model_sha256:context.model_sha256});
+  context.revision=3;context.model_sha256='c'.repeat(64);
+  await nodes.sceneRun.onclick();assert.equal(posts.length,1);assert.match(nodes.content.innerHTML,/请使用当前模型重新生成场景方案/);
+  context.revision=2;context.model_sha256='a'.repeat(64);model.simulation_ready=false;await nodes.sceneForm.onsubmit({preventDefault(){}});assert.equal(posts.length,1);assert.match(nodes.content.innerHTML,/模型检查未通过/);
+ }finally{for(const [key,value] of Object.entries(original)){if(value===undefined)delete globalThis[key];else globalThis[key]=value;}}
+});

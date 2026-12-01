@@ -49,6 +49,7 @@ test('configuration HTTP routes serve frontend, health, validation and Agent res
     const url=await new Promise((resolve,reject)=>{let output='';const timer=setTimeout(()=>reject(Error('startup timeout')),10000);server.stdout.on('data',chunk=>{output+=chunk;const match=output.match(/URL=(http:\/\/\S+)/);if(match){clearTimeout(timer);resolve(match[1]);}});server.on('error',reject);server.on('exit',code=>{clearTimeout(timer);reject(Error('server exit '+code));});});
     const html=await (await fetch(url)).text();assert.match(html,/data-tab="configuration"/);
     assert.equal((await fetch(url+'/configuration-selection-page.mjs')).status,200);
+    for(const asset of ['/configuration-models.mjs','/shared/model/configuration.mjs','/shared/model/design-model.mjs','/shared/contracts/validate.mjs','/shared/contracts/schemas.mjs'])assert.equal((await fetch(url+asset)).status,200,asset);
     assert.equal((await (await fetch(url+'/api/configuration-selection/health')).json()).configured,true);
     const post=body=>fetch(url+'/api/configuration-selection',{method:'POST',headers:{'content-type':'application/json'},body});
     assert.equal((await post('broken')).status,400);

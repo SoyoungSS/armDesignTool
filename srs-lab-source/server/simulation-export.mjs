@@ -6,6 +6,7 @@ import {fileURLToPath} from 'node:url';
 import {promisify} from 'node:util';
 import {invalid} from '../../shared/contracts/validate.mjs';
 import {validateDesignModel,collectAssumptions} from '../../shared/model/design-model.mjs';
+import {hash} from '../../arm-kinematics-dynamics/scripts/lib/analyze.mjs';
 
 import {registerSceneModel} from './scene-storage.mjs';
 import {executeSkill} from './execution-adapter.mjs';
@@ -65,7 +66,7 @@ export function simulationInput({design_model:model,robot_name,targets,limits,de
     installation:{base_in_world:model.base_in_world,gravity_world_m_s2:model.gravity_world_m_s2},
     physics:{payload,components:{base_link:baseComponents},...(!baseComponents.length?{fixed_base_massless:true}:{}),...(density_kg_m3===undefined?{}:{estimation:{method:'uniform_density',density_kg_m3}})},
     export:{mode:density_kg_m3===undefined?'strict':'concept',targets},
-    metadata:{normalization_assumptions:[
+    metadata:{design_model_sha256:hash(model),...(model.configuration?{configuration:structuredClone(model.configuration)}:{}),normalization_assumptions:[
       ...collectAssumptions(model),
       'Source web model: '+model.name,
       'The base is fixed to world; its installation pose is preserved.',
@@ -84,6 +85,7 @@ function pythonCandidates(){
     'codex-runtimes','codex-primary-runtime','dependencies','python',windows?'':'bin',executable);
   return [
     ['configured','服务器指定的 Python',process.env.ARM_SIM_PYTHON],
+    ['scene','项目仿真环境 (.runtime/scene-python)',path.resolve(skillDir,'..','.runtime','scene-python',windows?'Scripts':'bin',executable)],
     ['project','项目虚拟环境 (.venv-arm-sim)',local],
     ['system','系统 Python',executable],
     ['bundled','Codex 自带 Python',bundled],
@@ -151,22 +153,25 @@ async function simulationPython(selection,targets,runtime){
   if(needsUsd&&!selected.usd&&targets.length===1){
     invalid('python_environment','所选环境无法加载 pxr。请安装 usd-core 或选择支持 USD 的 Python 环境。');
   }
+  if(needsMujoco&&!selected.mujoco)invalid('python_environment','MuJoCo 模型必须执行运行检查；请在服务器配置的 Python 中安装 mujoco，不能跳过检查导出。');
   return candidates.get(selected.id);
 }
 
 export async function exportSimulation(request,{signal}={}){
   const input=simulationInput(request);
-  const runtime=process.env.ARM_SIM_RUNTIME_CHECKS==='true';
+  const runtime=input.export.targets.includes('mujoco')||process.env.ARM_SIM_RUNTIME_CHECKS==='true';
   const python=await simulationPython(process.env.ARM_SIM_PYTHON?'configured':'auto',input.export.targets,runtime);
   const work=await mkdtemp(path.join(tmpdir(),'arm-sim-web-'));
   try{
     const source=path.join(work,'input.json'),output=path.join(work,'output');
     await writeFile(source,JSON.stringify(input));
-    const args=['scripts/generate.py','generate','--input',source,'--output',output];
+    const repairLimit=Number(process.env.ARM_SIM_MAX_REPAIRS??2);
+    if(!Number.isInteger(repairLimit)||repairLimit<0||repairLimit>2)invalid('server','ARM_SIM_MAX_REPAIRS 必须为 0–2');
+    const args=['scripts/generate.py','generate-checked','--input',source,'--output',output,'--max-repairs',String(repairLimit)];
     if(runtime)args.push('--runtime');
     try{
       await executeSkill({operation:'simulation.generate',skill:'arm-sim-model-generator',command:python,args,
-        cwd:skillDir,inputPath:source,outputPath:output,timeoutMs:180000,signal});
+        cwd:skillDir,inputPath:source,outputPath:output,timeoutMs:600000,signal});
     }catch(error){
       if(signal?.aborted)throw signal.reason;
       if(String(error.message).startsWith('AGENT_'))throw error;
@@ -183,13 +188,18 @@ export async function exportSimulation(request,{signal}={}){
       invalid('export',attempt.error??Object.entries(targets).map(([key,item])=>key+' '+(item.error??item.reason??item.status)).join('；'));
     }
     const run=attempt.run_directory;
+    let acceptance;
+    try{acceptance=JSON.parse(await readFile(path.join(run,'report/export_acceptance.json'),'utf8'));}catch{acceptance={outcome:'rejected',scene_ready:false,accepted_targets:[],stop_reason:'acceptance_report_missing'};}
     const archive=path.join(work,'model.zip');
     const entries=await readdir(run);
     await execute(python,['-m','zipfile','-c',archive,...entries],{cwd:run,timeout:60000});
     const sceneModel=targets.mujoco?.generated?await registerSceneModel(run,{name:request.design_model.name}):null;
+    const accepted=acceptance.outcome==='accepted'&&acceptance.inventory_passed===true&&acceptance.accepted_targets?.length>0&&(!input.export.targets.includes('mujoco')||acceptance.scene_ready===true&&sceneModel?.simulation_ready===true);
+    const packageStatus=!accepted?'diagnostic':acceptance.all_requested_targets_passed?'generated':'partial';
     return {
       sceneModel,archive:await readFile(archive),
-      filename:input.model.name.toLowerCase()+'-simulation.zip',
+      packageStatus,acceptance,
+      filename:input.model.name.toLowerCase()+(packageStatus==='diagnostic'?'-diagnostic.zip':'-simulation.zip'),
       targets:Object.fromEntries(Object.entries(targets).map(([key,item])=>[key,item.status])),
     };
   }finally{
