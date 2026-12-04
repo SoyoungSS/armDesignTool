@@ -1,4 +1,4 @@
-import hashlib, json, uuid, traceback
+import copy, hashlib, json, uuid, traceback
 from pathlib import Path
 from .model import read_input, normalize
 from .geometry import build_geometry, mass_properties
@@ -57,7 +57,7 @@ def report(n,manifest,checks,run):
     lines+=['## 验证边界','','Mesh 检查闭合、面朝向、退化面。碰撞为低复杂度盒体/圆柱；干涉筛查为保守 AABB，候选不等于已证实穿透，无候选也不证明整个关节范围无碰撞。',f"当前报告 {len(checks.get('interference',{}).get('candidates',[]))} 个包围盒相交候选；详见 validation.json。",'', '独立 URDF 的相对资源根目录必须设为 URDF 所在目录（或加载前将相对文件名解析到此目录）；验证器复制整个目录后重新解析与加载 STL。安装在 world_fixed 中；加载器不得再施加同一安装变换。','', 'MuJoCo 使用导出目录中的 run.py 启动，自动加载 initial keyframe；自定义加载时调用 mj_resetDataKeyframe(model,data,0)，同时恢复 q、ctrl 和滤波状态。USD robot.usd 以初始姿态装配，引用 robot_zero.usd 保存原始零位框架；两层一起搬移。在 Isaac 中使用 runtime_config.json 的建议物理步长，并以 SI 核对初始关节位置与目标。USD 旋转限位和驱动目标使用 deg，角驱动增益由每 rad 转为每 deg。','', '硬件额定值、控制器参数和静力学保持载荷分别保存；静力学 drives 不当作动态 effort/velocity。','', '## ROS1 Noetic 使用','', '将 ros1/*_description 复制到 catkin_ws/src，安装 robot_state_publisher、joint_state_publisher、joint_state_publisher_gui、rviz；执行：','', '```bash','cd ~/catkin_ws','catkin_make','source devel/setup.bash',f"roslaunch {n['model']['name']}_description display.launch",f"roslaunch {n['model']['name']}_description display.launch gui:=false",'```','', '运行后检查 RobotModel 无资源/TF 错误，滑块逐关节方向、上下限和初始值正确。ROS1/RViz 和 Isaac 未运行时必须保留 pending。','', '## Isaac 导入与待执行验证','', '若安装了指定版本 Isaac Sim，优先用该版本官方 URDF Importer；Fix Base=True、Merge Fixed Joints=False、导入惯量=True、碰撞使用 URDF primitive、保留命名与 tool_frame。以 report/normalized_model.json 核对轴与限位。不要对已含 world_fixed 的描述再次应用安装位姿。','', '本次 robot.usd 由 OpenUSD 离线生成（如该目标成功）；这不代表 Isaac articulation/PhysX 步进已通过。使用同目录 runtime_config.json 及 Skill scripts/isaac_runtime.py 进行实机验收。','']
     (run/'report'/'report.md').write_text('\n'.join(lines),encoding='utf-8')
 
-def generate(input_path,output,targets=None,runtime=False):
+def generate(input_path,output,targets=None,runtime=False,frozen_physics=None):
     output=Path(output).resolve(); output.mkdir(parents=True,exist_ok=True)
     run=output/'runs'/uuid.uuid4().hex; run.mkdir(parents=True); (run/'report').mkdir()
     attempt={'run_directory':str(run),'status':'running'}; write_json(output/'latest_attempt.json',attempt)
@@ -66,6 +66,16 @@ def generate(input_path,output,targets=None,runtime=False):
         raw=read_input(Path(input_path)); write_json(run/'report'/'input_snapshot.json',raw)
         if targets: raw.setdefault('export',{})['targets']=targets
         n=normalize(raw); n['collision_exclusions']=mating_pairs(n); g=build_geometry(n,run/'meshes'); mass_properties(n,g)
+        if frozen_physics is not None:
+            for key in ['model','components','physics','installation']:
+                if n[key] != frozen_physics[key]: raise ValueError('geometry repair changed physical reference '+key)
+            for key in ['mass_properties','missing_physics','model_grade']:
+                n[key]=copy.deepcopy(frozen_physics[key])
+            n['mass_geometry_reference']={'policy':'freeze-first-resolved-physics-v1',
+                'mass_properties_sha256':hashlib.sha256(json.dumps(n['mass_properties'],sort_keys=True).encode()).hexdigest(),
+                'original_mass_proxies':{link:g['mass_proxy'] for link,g in frozen_physics['geometry'].items()},
+                'scope':'Shell geometry changed; original resolved mass/COM/inertia retained. Not a manufacturing mass prediction.'}
+            n['notes'].append('Geometry repair preserves first-generation mass/COM/inertia, including original concept estimates; no density re-estimation on smaller shells.')
         drive_error=None
         if set(n['export']['targets']) & {'mujoco','isaac'}:
             try: prepare_drives(n)

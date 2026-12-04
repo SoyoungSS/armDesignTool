@@ -9,7 +9,7 @@ import { randomUUID, createHash } from 'node:crypto';
 import { exportSimulation, simulationEnvironments } from './simulation-export.mjs';
 import { executeSkill, executionConfiguration, AGENT_PROTOCOL } from './execution-adapter.mjs';
 import {sceneStatus,listSceneModels,createScenePlan,sceneJobSnapshot,runSceneJob,cancelSceneJob,sceneArtifact,sceneArchive,refreshSceneExports} from './scene-simulation.mjs';
-import {generatedModelList,generatedModelViewer,generatedModelReport} from './generated-models.mjs';
+import {generatedModelList,generatedModelViewer,generatedModelReport,generatedModelReportPage} from './generated-models.mjs';
 import {selectionStatus,selectConfiguration} from './configuration-selection.mjs';
 import {startOptimization,optimizationJob,cancelOptimization,optimizationDownload,optimizationInput} from './parameter-optimization.mjs';
 import { prepareRequests } from './module-specs.mjs';
@@ -137,8 +137,9 @@ const server = http.createServer(async (req, res) => {
   if(req.method==='GET'&&(url.pathname==='/api/generated-models'||url.pathname.startsWith('/api/generated-models/'))){
     try{
       if(url.pathname==='/api/generated-models'){respond(res,200,{models:await generatedModelList()},requestId);return;}
-      const route=/^\/api\/generated-models\/([a-f0-9-]{36})\/(viewer|validation|manifest|acceptance)$/.exec(url.pathname);
+      const route=/^\/api\/generated-models\/([a-f0-9-]{36})\/(viewer|validation|manifest|acceptance|report)$/.exec(url.pathname);
       if(!route){respond(res,404,{ok:false,error:'MODEL_NOT_FOUND'},requestId);return;}
+      if(route[2]==='report'){const html=await generatedModelReportPage(route[1]);res.writeHead(200,{'content-type':'text/html; charset=utf-8','cache-control':'no-store','x-content-type-options':'nosniff','content-security-policy':"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'"});res.end(html);return;}
       const result=route[2]==='viewer'?await generatedModelViewer(route[1]):await generatedModelReport(route[1],route[2]);
       respond(res,200,result,requestId);
     }catch(error){respond(res,error.code==='ENOENT'?404:500,{ok:false,error:'MODEL_VIEW_FAILED',detail:error.message},requestId);}

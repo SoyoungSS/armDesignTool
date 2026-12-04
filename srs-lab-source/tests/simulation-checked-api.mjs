@@ -25,6 +25,16 @@ test('real export API requires MuJoCo runtime even when disabled in env, exposes
   assert.equal(response.headers.get('x-model-package-status'),'generated');assert.equal(response.headers.get('x-scene-model-ready'),'true');assert.equal(Buffer.from(await response.arrayBuffer()).subarray(0,2).toString(),'PK');
   const id=response.headers.get('x-scene-model-id'),cert=await (await fetch(url+`/api/generated-models/${id}/acceptance`)).json();assert.equal(cert.outcome,'accepted');assert.equal(cert.scene_ready,true);assert.equal(cert.inventory_passed,true);
   const manifestUrl=url+`/api/generated-models/${id}/manifest`,manifest=await (await fetch(manifestUrl)).json();assert.equal(manifest.targets.mujoco.runtime_validation,'passed');
+  const repairModel=structuredClone(model);repairModel.simulation_dimensions={joints:{[model.joints[0].id]:{diameter_m:.18,axial_width_m:.10}}};
+  const repairedResponse=await fetch(url+'/api/simulation-export',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({design_model:repairModel,robot_name:'RepairSingle',targets:['mujoco'],density_kg_m3:2000})});
+  assert.equal(repairedResponse.status,200,repairedResponse.status===200?'':await repairedResponse.text());assert.equal(repairedResponse.headers.get('x-scene-model-ready'),'true');assert.ok(Number(repairedResponse.headers.get('x-model-repair-attempts'))>0);await repairedResponse.arrayBuffer();
+  const repairedId=repairedResponse.headers.get('x-scene-model-id'),repairedCert=await (await fetch(url+`/api/generated-models/${repairedId}/acceptance`)).json();assert.equal(repairedCert.outcome,'accepted');assert.equal(repairedCert.attempts[0].collision_status,'failed');assert.ok(repairedCert.attempts.every(a=>a.resolved_physics_unchanged));
+  const repairedHTML=await (await fetch(url+`/api/generated-models/${repairedId}/report`)).text();assert.match(repairedHTML,/尺寸调整/);assert.match(repairedHTML,/diameter_m/);assert.match(repairedHTML,/已采用/);
+  const reportResponse=await fetch(url+`/api/generated-models/${id}/report`);assert.match(reportResponse.headers.get('content-type'),/text\/html/);assert.match(await reportResponse.text(),/通过场景模型接入检查/);
+  const modelRoot=path.join(root,'models',id,'model'),entry=path.join(modelRoot,manifest.targets.mujoco.entry),originalEntry=await readFile(entry,'utf8');
+  await writeFile(entry,originalEntry+'\n<!-- edited after acceptance -->');
+  const changed=await fetch(url+'/api/scene-simulation/plan',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({description:'保持当前姿态',model_id:id})});assert.equal(changed.status,422);assert.match(JSON.stringify(await changed.json()),/资源与验收清单不一致/);
+  await writeFile(entry,originalEntry);
   const file=path.join(root,'models',id,'model/report/manifest.json');manifest.targets.mujoco.runtime_validation='pending';await writeFile(file,JSON.stringify(manifest));
   const attempt=await fetch(url+'/api/scene-simulation/plan',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({description:'保持当前姿态',model_id:id})});assert.equal(attempt.status,422);assert.match(JSON.stringify(await attempt.json()),/运行检查未通过/);
  }finally{server.kill('SIGTERM');await new Promise(resolve=>{if(server.exitCode!==null)resolve();else server.once('exit',resolve);});await rm(root,{recursive:true,force:true});}

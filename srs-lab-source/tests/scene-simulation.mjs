@@ -38,6 +38,10 @@ test('approved scene runs the real Skill, loads and replay',{timeout:120000},asy
  const metadataPath=path.join(env.ARM_SCENE_STORAGE,'models',model.id,'metadata.json');
  const manifestPath=path.join(env.ARM_SCENE_STORAGE,'models',model.id,'model/report/manifest.json'),originalManifest=await readFile(manifestPath,'utf8'),failedManifest=JSON.parse(originalManifest);failedManifest.targets.mujoco.status='failed';failedManifest.targets.mujoco.collision_validation='failed';await writeFile(manifestPath,JSON.stringify(failedManifest));
  const view=await generatedModelViewer(model.id,env);assert.equal(view.frames.length,2);assert.equal(view.joints.length,1);assert.ok(view.geoms.length>0);assert.equal(view.export_status,'failed');assert.deepEqual(await generatedModelViewer(model.id,env),view);
+ const validationPath=path.join(env.ARM_SCENE_STORAGE,'models',model.id,'model/report/validation.json'),originalValidation=await readFile(validationPath,'utf8'),diagnostic=JSON.parse(originalValidation);
+ diagnostic.collision_review.worst_case={pose:'diagnostic_test',status:'failed',q:{J1:.3}};await writeFile(validationPath,JSON.stringify(diagnostic));
+ const posed=await generatedModelViewer(model.id,env);assert.equal(posed.frames.length,3);assert.equal(posed.frames[2].pose_name,'diagnostic_test');assert.equal(posed.frames[2].q.J1,.3);assert.notDeepEqual(posed.frames[2].bodies,posed.frames[0].bodies);
+ await writeFile(validationPath,originalValidation);assert.equal((await generatedModelViewer(model.id,env)).frames.length,2);
  assert.equal((await listSceneModels(env))[0].simulation_ready,false);
  await assert.rejects(createScenePlan({description:'失败模型不能调用 Agent',model_id:model.id}, {...env,ARM_SCENE_AGENT_COMMAND:'/definitely-not-an-agent'}),/模型检查未通过/);
  await assert.rejects(createScenePlan({description:'失败模型不能自动选取'},env),/模型检查未通过/);

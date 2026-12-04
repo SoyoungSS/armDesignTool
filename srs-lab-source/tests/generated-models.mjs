@@ -39,7 +39,10 @@ test('viewer binds exported model data, switching and initial/zero poses',async(
     selectors['[data-model]'].value='old';await selectors['[data-model]'].onchange();
     assert.ok(requests.includes('/api/generated-models/old/viewer'));
     assert.equal(project.textContent,'Older export');
-    cleanup();assert.equal(disposed,2);
+    spec.frames.push({bodies:[],pose_name:'sample_2',phase:'干涉复现 · sample_2',collision_status:'failed'});
+    globalThis.location.href='http://localhost/?model=old&pose=sample_2#models3d';store.set('srs-latest-generated-model','new');
+    await selectors['[data-model-refresh]'].onclick();assert.equal(project.textContent,'Older export');assert.equal(shown.at(-1),2);assert.match(selectors['[data-evidence]'].textContent,/当前姿态零件检查：未通过/);
+    cleanup();assert.equal(disposed,3);
   }finally{
     for(const [key,value] of Object.entries(previous)){if(value===undefined)delete globalThis[key];else globalThis[key]=value;}
   }

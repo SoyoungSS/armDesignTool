@@ -31,3 +31,10 @@ python scripts/preview.py --run /absolute/output/runs/<run_id> --output /absolut
 ```
 
 默认 PNG 使用初始姿态和等轴测视角，按基座坐标系渲染生成的 STL 和材质颜色。需要其他视角或姿态时，用 `--view iso|front|side` 和 `--pose initial|geometric_zero|<验收姿态名>`，将补充图片保存到 run 外，避免改动已校验清单。实际目标仍需完成加载和运行检查。
+
+
+## 验收入口中的几何修复
+
+`generate-checked` 使用 `geometry_repair.py` 按具体碰撞零件进行有限尺寸调整，允许改变圆柱直径/轴宽、梁截面和远端壳体退让。原运动学中心距与姿态不变，视觉与碰撞几何共用新尺寸；不会只缩小代理或删除零件。普通 `generate` 保留输入优先规则，不自行优化。
+
+修复调用 `pipeline.generate(...,frozen_physics=first_normalized_model)`，保留首次解析的物理属性和同一物理模型生成的驱动增益。新的外形不作为重新估算质量的依据；原几何代理保存在 normalized_model 的 mass_geometry_reference 中。这是前期设计用的几何/物理解耦，不是新外壳满足既定惯量或可制造的证明。每轮修改和上下限存入 export_acceptance，最终参数在 repaired_geometry.json，不能把失败轮次当作最后交付模型。

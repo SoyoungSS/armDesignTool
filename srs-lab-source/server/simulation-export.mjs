@@ -145,6 +145,7 @@ async function simulationPython(selection,targets,runtime){
   const needsMujoco=targets.includes('mujoco')&&runtime;
   const selected=selection==='auto'
     ?environments.find(environment=>(!needsUsd||environment.usd)&&(!needsMujoco||environment.mujoco))
+      ??(needsMujoco?environments.find(environment=>environment.mujoco):undefined)
       ??(needsUsd?environments.find(environment=>environment.usd):undefined)??environments[0]
     :environments.find(environment=>environment.id===selection);
   if(!selected){
@@ -165,8 +166,8 @@ export async function exportSimulation(request,{signal}={}){
   try{
     const source=path.join(work,'input.json'),output=path.join(work,'output');
     await writeFile(source,JSON.stringify(input));
-    const repairLimit=Number(process.env.ARM_SIM_MAX_REPAIRS??2);
-    if(!Number.isInteger(repairLimit)||repairLimit<0||repairLimit>2)invalid('server','ARM_SIM_MAX_REPAIRS 必须为 0–2');
+    const repairLimit=Number(process.env.ARM_SIM_MAX_REPAIRS??6);
+    if(!Number.isInteger(repairLimit)||repairLimit<0||repairLimit>8)invalid('server','ARM_SIM_MAX_REPAIRS 必须为 0–8');
     const args=['scripts/generate.py','generate-checked','--input',source,'--output',output,'--max-repairs',String(repairLimit)];
     if(runtime)args.push('--runtime');
     try{

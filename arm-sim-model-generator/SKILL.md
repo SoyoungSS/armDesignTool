@@ -3,7 +3,7 @@ name: arm-sim-model-generator
 description: >-
   从机械臂参数生成连杆视觉/碰撞网格、预览、URDF、ROS1 RViz包、MuJoCo MJCF或Isaac Sim USD，并分别报告验证状态。用于固定基座单串联刚体链的参数建模、仿真模型交付与全关节载荷测点准备；不处理闭链、柔性或任务控制。
 metadata:
-  version: "1.3.0"
+  version: "1.4.0"
 ---
 
 # 机械臂仿真模型生成
@@ -53,10 +53,14 @@ python scripts/generate.py validate --output "OUTPUT"
 网页交付与要求“可直接仿真”的模型使用验收入口：
 
 ```sh
-python scripts/generate.py generate-checked --input "REQUEST.json" --output "OUTPUT" --targets urdf mujoco --max-repairs 2
+python scripts/generate.py generate-checked --input "REQUEST.json" --output "OUTPUT" --targets urdf mujoco --max-repairs 6
 ```
 
-`generate-checked` 对 MuJoCo 强制实际运行检查，不能用关闭 `--runtime` 绕过。先检查装配/碰撞，通过后才运行物理验证。最多两次自动修复仅调整未显式指定的概念装配间隙（4 / 6 mm），同时重新生成视觉与碰撞零件，保留原始输入、各轮报告和受保护参数指纹。显式间隙、轴系、限位、质量/惯量、驱动、碰撞过滤与验收范围不自动修改；不支持的干涉或运行检查失败停止修复。
+`generate-checked` 对 MuJoCo 强制实际运行检查，不能用关闭 `--runtime` 绕过。先检查装配/碰撞，通过后才运行物理验证。自动修复从失败零件对定位真实外壳直径、模组轴向厚度、梁宽/厚与末端壳体退让，默认最多6轮（服务器可设0–8），视觉和碰撞几何一起重建。允许修复概念外形的显式尺寸；不移动关节中心，不改变臂杆中心距、DH等价变换、轴系、tip、初始姿态、限位、载荷或驱动，不修改过滤、容差和检查范围。
+
+修复尺寸每轮最多缩减20%，下限取首次尺寸的40%和概念最小值的较大者（直径/梁宽8 mm、轴厚4 mm、梁厚6 mm）；原本小于绝对下限的输入不被放大。相邻关节壳体干涉可增加主梁远端外壳退让，最多为中心跨度的40%，运动学臂长不变。原始 max_envelope、轴向装配约束和接触面要求保留。若到达下限仍失败，不再无限缩细零件，保留较好的诊断模型；不能将这套概念下限解释成实际模组包络或强度依据。
+
+首次生成解析出的质量/COM/惯量和驱动保持不变，包括基于原几何估算的属性；后续几何调整不重新按密度估质量/惯量。`mass_geometry_reference` 保留原代理依据。输出 `report/repaired_geometry.json`、各轮输入、报告与参数修改清单；`selected_attempt` 标明最终采用轮次。不支持的干涉、物理基准缺失或运行检查失败保留失败状态。详细外壳/内部模组可装配性与强度仍需设计复核。
 
 最终读取 `report/export_acceptance.json`：只有 accepted 且资源清单核验通过，才能交付证书中 accepted_targets 对应格式；MuJoCo 还必须 scene_ready=true。部分格式通过要逐项说明。rejected、证书缺失、runtime pending 均不能作为可仿真模型交付，仅可提供明确标注的诊断包。`report/repair_history` 保存各次证据。有限姿态与运行检查不是全关节空间或用户任务验收。
 

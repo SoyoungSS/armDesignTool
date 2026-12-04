@@ -27,16 +27,17 @@ export async function mountGeneratedModel({createScene,closeViewer,setDispose}){
       const spec=await response.json();if(controller.signal.aborted||request.signal.aborted)return;
       if(!spec.frames?.length||!spec.geoms?.length)throw Error('导出数据缺少可显示的几何或姿态。');
       view=createScene(find('.run-canvas'),spec);const pose=find('[data-pose]');
-      pose.replaceChildren();for(let i=0;i<spec.frames.length;i++)pose.append(option(String(i),i===0?'初始姿态':i===1?'几何零位':`姿态 ${i+1}`));
+      pose.replaceChildren();for(let i=0;i<spec.frames.length;i++)pose.append(option(String(i),i===0?'初始姿态':i===1?'几何零位':spec.frames[i].phase??`姿态 ${i+1}`));
       const show=()=>{
         const index=Number(pose.value)||0;view.show(index);
-        if(spec.collision){const status=spec.collision.poses?.[index?'geometric_zero':'initial'];find('[data-evidence]').textContent=`当前姿态零件检查：${labels[status]??status??'未记录'}；扩展范围碰撞检查：${labels[spec.collision.overall]??spec.collision.overall??'未记录'}。`;}
+        if(spec.collision){const status=spec.frames[index]?.collision_status??spec.collision.poses?.[index===0?'initial':index===1?'geometric_zero':spec.frames[index]?.pose_name];find('[data-evidence]').textContent=`当前姿态零件检查：${labels[status]??status??'未记录'}；扩展范围碰撞检查：${labels[spec.collision.overall]??spec.collision.overall??'未记录'}。`;}
         else find('[data-evidence]').textContent='未提供碰撞检查记录。三维预览不等于仿真或碰撞验收通过。';
       };
-      pose.value='0';pose.onchange=show;show();find('[data-controls]').hidden=false;find('[data-reset]').disabled=false;find('[data-reset]').onclick=()=>view?.reset();
+      const requestedPose=new URL(location.href).searchParams.get('pose'),poseIndex=spec.frames.findIndex((frame,index)=>(frame.pose_name??(index===0?'initial':index===1?'geometric_zero':''))===requestedPose);
+      pose.value=String(Math.max(0,poseIndex));pose.onchange=show;show();find('[data-controls]').hidden=false;find('[data-reset]').disabled=false;find('[data-reset]').onclick=()=>view?.reset();
       find('.run-status').textContent=`${name} · ${spec.joints?.length??'—'} 个关节 · ${spec.geoms.length} 个实际导出几何体${model?.mujoco_status==='failed'?' · 模型检查未通过，请查看报告':''}`;
       const project=document.getElementById('projectLabel');if(project)project.textContent=name;
-      link('模型检查报告',demo?`/demo-assets/${demoId}/validation.json`:`/api/generated-models/${value}/validation`);
+      link('模型检查报告',demo?`/demo-assets/${demoId}/validation.json`:`/api/generated-models/${value}/report`);
       if(!demo)link('导出清单',`/api/generated-models/${value}/manifest`);
       const url=new URL(location.href);url.searchParams.set('model',value);url.searchParams.delete('arm');history.replaceState(null,'',url);
       if(!demo){try{sessionStorage.setItem('srs-viewer-model',value);}catch{}}
@@ -50,7 +51,7 @@ export async function mountGeneratedModel({createScene,closeViewer,setDispose}){
       models=(await response.json()).models;if(controller.signal.aborted)return;
       let lastExport,saved;try{lastExport=sessionStorage.getItem('srs-latest-generated-model');saved=sessionStorage.getItem('srs-viewer-model');}catch{}
       const requested=new URL(location.href).searchParams.get('model')??saved;
-      const next=chooseGeneratedModel(models,{requested,lastExport,current});
+      const next=chooseGeneratedModel(models,{requested,lastExport:new URL(location.href).searchParams.has('pose')?undefined:lastExport,current});
       select.replaceChildren();if(models.length){const group=document.createElement('optgroup');group.label='已导出的模型';for(const model of models)group.append(option(model.id,`${model.name} · ${model.created_at.slice(0,19).replace('T',' ')}`));select.append(group);}
       const demos=document.createElement('optgroup');demos.label='参考示例（独立预计算文件）';demos.append(option('demo:worksheet','选型表七轴单臂（参考示例）'),option('demo:fr3','Franka FR3（参考示例）'));select.append(demos);select.disabled=false;
       await load(next);if(lastExport===next&&find('[data-controls]').hidden===false){try{sessionStorage.removeItem('srs-latest-generated-model');}catch{}}

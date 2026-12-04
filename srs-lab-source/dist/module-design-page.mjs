@@ -513,7 +513,7 @@ function simulationHTML(){
       <div class="actions-row">
         <button type="submit" class="button primary">${simulation.busy?'正在生成并检查…':'生成并验收模型'}</button>
       </div>
-    </fieldset></form><p>导出前检查装配、零件碰撞、资源完整性及 MuJoCo 运行状态；最多自动修复两次推断装配间隙。未通过时仅提供诊断包。检查覆盖报告中的有限姿态与运行测试，场景任务仍需单独预检。</p><p id="simulationStatus" role="status">${esc(simulation.message)}</p>${simulation.reportUrl?`<a class="button primary" href="${esc(simulation.reportUrl)}" target="_blank" rel="noopener">打开模型检查报告</a><a class="button" href="${esc(simulation.reportUrl.replace(/validation$/,'acceptance'))}" target="_blank" rel="noopener">查看验收与修复记录</a><button class="button" data-go="models3d">在 3D 页面查看并定位干涉</button>`:''}
+    </fieldset></form><p>导出前检查装配、零件碰撞、资源完整性及 MuJoCo 运行状态；自动调整干涉零件的外壳直径、轴向厚度、截面和端部退让，默认最多修复六轮；臂杆长度、轴系、限位和首次解析的质量惯量保持不变。未通过时仅提供诊断包。检查覆盖报告中的有限姿态与运行测试，场景任务仍需单独预检。</p><p id="simulationStatus" role="status">${esc(simulation.message)}</p>${simulation.reportUrl?`<a class="button primary" href="${esc(simulation.reportUrl.replace(/validation$/,'report'))}" target="_blank" rel="noopener">打开模型检查报告</a><a class="button" href="${esc(simulation.reportUrl.replace(/validation$/,'report#repairs'))}" target="_blank" rel="noopener">查看验收与修复记录</a><button class="button" data-go="models3d">在 3D 页面查看并定位干涉</button>`:''}
     ${simulation.diagnostic?'<button id="simulationDiagnostic" class="button">下载诊断包（不可用于仿真）</button>':''}</div>`);
 }
 function bindSimulation(form){

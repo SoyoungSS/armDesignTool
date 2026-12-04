@@ -89,6 +89,17 @@ def build(scene, output, replay=None, result_file=None, validation=None):
             spec["collision"] = dict(overall=review["status"], poses={
                 name: evidence["status"] for name, evidence in review["named_pose_results"].items()
             })
+            worst = review.get("worst_case")
+            if worst and worst.get("q"):
+                mj.mj_resetData(model, data)
+                for name, value in worst["q"].items():
+                    joint = mj.mj_name2id(model, mj.mjtObj.mjOBJ_JOINT, name)
+                    if joint < 0 or int(model.jnt_type[joint]) not in (int(mj.mjtJoint.mjJNT_HINGE), int(mj.mjtJoint.mjJNT_SLIDE)):
+                        raise ValueError("Unsupported diagnostic joint: " + name)
+                    data.qpos[model.jnt_qposadr[joint]] = value
+                frames.append(dict(t=0, phase="干涉复现 · " + worst["pose"], pose_name=worst["pose"],
+                                   collision_status=worst["status"], q=worst["q"],
+                                   bodies=body_poses(model, data)))
     spec["frames"] = frames
     output.parent.mkdir(parents=True, exist_ok=True)
     temporary = output.with_suffix(".partial")
@@ -134,6 +145,7 @@ if __name__ == "__main__":
     inputs.add_argument("--results-root", type=Path, help="publish completed default examples")
     parser.add_argument("--kind", choices=["models","sorting","both"], default="both")
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--validation", type=Path, help="model collision report for diagnostic poses")
     parser.add_argument("--replay", type=Path)
     parser.add_argument("--result", type=Path)
     options = parser.parse_args()
@@ -144,5 +156,5 @@ if __name__ == "__main__":
     else:
         if not options.output:
             parser.error("--scene requires --output")
-        build(options.scene, options.output, options.replay, options.result)
+        build(options.scene, options.output, options.replay, options.result, options.validation)
 

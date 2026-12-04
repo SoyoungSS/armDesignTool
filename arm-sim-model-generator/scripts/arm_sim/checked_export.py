@@ -1,4 +1,4 @@
-"""Fail-closed export acceptance and bounded repair of inferred assembly clearance.
+"""Fail-closed export acceptance and bounded repair of real concept-shell dimensions.
 
 Never changes axes, limits, inertial/drive data, collision filters or review scope.
 Every attempt is a new immutable generator run; the original request remains intact.
@@ -11,8 +11,9 @@ from pathlib import Path
 from .pipeline import generate, validate
 from .resources import hashes, write_json
 from .model import read_input
+from .geometry_repair import geometry_repair
 
-POLICY = 'checked-export-v1'
+POLICY = 'checked-export-v2'
 
 
 def fingerprint(value):
@@ -51,31 +52,9 @@ def assess(manifest, checks, require_runtime=True, requested_targets=None):
             'targets': statuses, 'geometry_passed': geometry_ok}
 
 
-def clearance_repair(raw, checks, repair_index):
-    """Only an unknown concept clearance can be changed, and only on collision evidence.
-
-    A wider assembly gap moves real visual and collision components together via the
-    generator layout. It never shrinks/disables collision primitives to obtain a pass.
-    """
-    dimensions = raw.get('dimensions', {})
-    appearance = dimensions.get('appearance', {})
-    if any(k in appearance for k in ['assembly_clearance_m', 'assembly_clearance_mm']):
-        return None, 'explicit_assembly_clearance_requires_design_review'
-    if checks.get('collision_review', {}).get('status') not in ['failed', 'needs_review']:
-        return None, 'no_supported_geometry_repair'
-    if not checks.get('collision_review', {}).get('findings'):
-        return None, 'no_collision_evidence_for_repair'
-    candidate = copy.deepcopy(raw)
-    value = .002 + repair_index*.002
-    candidate.setdefault('dimensions', {}).setdefault('appearance', {})['assembly_clearance_m'] = value
-    return candidate, {'path': 'dimensions.appearance.assembly_clearance_m', 'from_default_m': .002,
-                       'to_m': value, 'basis': 'collision report; regenerate inferred shell layout at a wider assembly gap',
-                       'visual_and_collision_geometry_regenerated': True}
-
-
-def generate_checked(input_path, output, targets=None, runtime=False, max_repairs=2):
-    if type(max_repairs) is not int or not 0 <= max_repairs <= 2:
-        raise ValueError('max_repairs must be an integer from 0 to 2')
+def generate_checked(input_path, output, targets=None, runtime=False, max_repairs=6):
+    if type(max_repairs) is not int or not 0 <= max_repairs <= 8:
+        raise ValueError('max_repairs must be an integer from 0 to 8')
     output = Path(output).resolve()
     output.mkdir(parents=True, exist_ok=True)
     original = read_input(Path(input_path))
@@ -89,21 +68,33 @@ def generate_checked(input_path, output, targets=None, runtime=False, max_repair
     attempts, last, certificate = [], None, None
     candidate = copy.deepcopy(original)
     repair = None
+    baseline = None
+    baseline_mass_fingerprint = None
+    baseline_drives_fingerprint = None
     for index in range(max_repairs+1):
         if fingerprint(protected_data(candidate)) != original_fingerprint:
             raise ValueError('repair changed protected kinematics, physics, drives or acceptance scope')
         request_file = request_dir/f'attempt_{index}.json'
         write_json(request_file, candidate)
-        last = generate(request_file, output, targets, runtime=False)
+        arguments = {'runtime': False}
+        if baseline is not None: arguments['frozen_physics'] = baseline
+        last = generate(request_file, output, targets, **arguments)
         run = Path(last['run_directory'])
         manifest = read_input(run/'report/manifest.json')
         try:
             checks = read_input(run/'report/validation.json')
         except (OSError, ValueError):
             checks = {}
+        try: resolved = read_input(run/'report/normalized_model.json')
+        except (OSError, ValueError): resolved = None
+        if baseline is None and resolved and not resolved.get('missing_physics'):
+            baseline = resolved
+            baseline_mass_fingerprint = fingerprint(resolved['mass_properties'])
+            baseline_drives_fingerprint = fingerprint(resolved['drives'])
+        physical_unchanged = bool(resolved and baseline_mass_fingerprint and fingerprint(resolved['mass_properties']) == baseline_mass_fingerprint and fingerprint(resolved['drives']) == baseline_drives_fingerprint)
         gate = assess(manifest, checks, require_runtime=False, requested_targets=requested)
         # Actual MuJoCo dynamics/step checks follow geometry acceptance, never a known bad assembly.
-        if gate['geometry_passed'] and manifest.get('targets', {}).get('mujoco', {}).get('generated'):
+        if gate['geometry_passed'] and physical_unchanged and manifest.get('targets', {}).get('mujoco', {}).get('generated'):
             last = validate(run, runtime=True)
             manifest = read_input(run/'report/manifest.json')
             checks = read_input(run/'report/validation.json')
@@ -111,32 +102,51 @@ def generate_checked(input_path, output, targets=None, runtime=False, max_repair
         digest_before = hashes(run)
         expected = manifest.get('files', {})
         integrity_ok = digest_before == expected
-        if not integrity_ok:
+        if not integrity_ok or not physical_unchanged:
             gate['scene_ready'] = False
             gate['all_requested_targets_passed'] = False
             gate['accepted_targets'] = []
             for v in gate['targets'].values():
                 v['accepted'] = False
-                v['reasons'].append('resource_fingerprint_mismatch')
+                v['reasons'].append('resource_fingerprint_mismatch' if not integrity_ok else 'physical_reference_missing_or_changed')
         attempts.append({'index': index, 'run_directory': str(run), 'request_sha256': fingerprint(candidate),
-                         'repair': repair, 'protected_data_unchanged': True, 'inventory_passed': integrity_ok,
+                         'repair': repair, 'protected_data_unchanged': True, 'resolved_physics_unchanged': physical_unchanged, 'inventory_passed': integrity_ok,
                          'gate': gate, 'collision_status': checks.get('collision_review', {}).get('status'),
-                         'worst_case': checks.get('collision_review', {}).get('worst_case')})
+                         'worst_case': checks.get('collision_review', {}).get('worst_case'),
+                         'generated': any(t.get('generated') for t in manifest.get('targets',{}).values()),
+                         'generation_error': manifest.get('error'),
+                         'confirmed_collision_count': sum(f.get('status')=='failed' for f in checks.get('collision_review',{}).get('findings',[])),
+                         'review_candidate_count': sum(f.get('status')!='failed' for f in checks.get('collision_review',{}).get('findings',[]))})
         if gate['scene_ready'] or gate['all_requested_targets_passed']:
             stop = 'accepted_within_declared_checks'
             break
         if index == max_repairs:
             stop = 'repair_budget_exhausted'
             break
-        candidate, repair = clearance_repair(original, checks, index+1)
+        candidate, repair = geometry_repair(candidate, checks, resolved, baseline)
         if candidate is None:
             stop = repair
             break
+    # A rejected/invalid repair must not replace a better diagnostic model.
+    selected = attempts[-1]
+    if not (selected['gate']['scene_ready'] or selected['gate']['all_requested_targets_passed']):
+        selected = min(attempts, key=lambda a:(not a['generated'],not a['resolved_physics_unchanged'],
+            not a['gate']['geometry_passed'],a['confirmed_collision_count'],a['review_candidate_count'],
+            (a['worst_case'] or {}).get('overlap_evidence_m',0)))
+    run=Path(selected['run_directory'])
+    manifest=read_input(run/'report/manifest.json')
+    gate=selected['gate'];integrity_ok=selected['inventory_passed']
+    write_json(run/'report/repaired_geometry.json', {'source_dimensions':original.get('dimensions',{}),
+        'selected_dimensions':read_input(run/'report/input_snapshot.json').get('dimensions',{}),
+        'selected_attempt':selected['index'],'protected_data_sha256':original_fingerprint,
+        'resolved_mass_properties_sha256':baseline_mass_fingerprint,
+        'note':'Geometry only. Kinematic joint-center distances, axes, limits and original resolved physical properties are unchanged.'})
     certificate = {'schema_version': '1.0', 'policy': POLICY, **gate,
                    'outcome': 'accepted' if gate['scene_ready'] or gate['all_requested_targets_passed'] else 'rejected',
                    'source_input_sha256': hashlib.sha256(Path(input_path).read_bytes()).hexdigest(),
-                   'protected_data_sha256': original_fingerprint, 'inventory_passed': integrity_ok,
-                   'stop_reason': stop, 'attempts': attempts,
+                   'protected_data_sha256': original_fingerprint, 'resolved_mass_properties_sha256': baseline_mass_fingerprint, 'inventory_passed': integrity_ok,
+                   'stop_reason': stop, 'selected_attempt':selected['index'], 'attempts': attempts,
+                   'geometry_repair_policy': {'minimum_dimension_ratio': .4, 'max_repairs': max_repairs, 'kinematic_parameters_locked': True, 'resolved_physics_locked': True},
                    'scope': 'Finite generated-geometry poses, declared joint ranges, XML/FK/mass/drive checks and MuJoCo finite steps/holds. Not a global collision, stiffness, hardware or user task certification.'}
     history=run/'report/repair_history'
     for item in attempts:

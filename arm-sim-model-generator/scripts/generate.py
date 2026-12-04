@@ -9,7 +9,7 @@ def main():
     p=argparse.ArgumentParser(description='Fixed-base serial arm model generator')
     sub=p.add_subparsers(dest='command',required=True)
     gen=sub.add_parser('generate'); gen.add_argument('--input',required=True,type=Path); gen.add_argument('--output',required=True,type=Path); gen.add_argument('--targets',nargs='+',choices=['urdf','ros1','mujoco','isaac']); gen.add_argument('--runtime',action='store_true')
-    checked=sub.add_parser('generate-checked'); checked.add_argument('--input',required=True,type=Path); checked.add_argument('--output',required=True,type=Path); checked.add_argument('--targets',nargs='+',choices=['urdf','ros1','mujoco','isaac']); checked.add_argument('--runtime',action='store_true'); checked.add_argument('--max-repairs',type=int,default=2)
+    checked=sub.add_parser('generate-checked'); checked.add_argument('--input',required=True,type=Path); checked.add_argument('--output',required=True,type=Path); checked.add_argument('--targets',nargs='+',choices=['urdf','ros1','mujoco','isaac']); checked.add_argument('--runtime',action='store_true'); checked.add_argument('--max-repairs',type=int,default=6)
     val=sub.add_parser('validate'); val.add_argument('--output',required=True,type=Path); val.add_argument('--runtime',action='store_true')
     args=p.parse_args()
     try:

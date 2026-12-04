@@ -363,6 +363,14 @@ node arm-parameter-optimization/scripts/run.mjs --input request.json --output ru
 采纳时网页再次核对当前构型/参数与任务源快照，先通过/api/module-specs的prepare_only准备并校验三个Skill输入，成功后归档原版本、更新规格与模型并同步全部Skill输入、清空旧分析。准备失败不替换原工程；成功后各分析页面需重新计算，仿真模型仍需重新导出。服务仍需既有反向代理鉴权与访问控制，优化API本身不新增账号系统。
 
 
-模型交付使用 `generate-checked`，不能通过 `ARM_SIM_RUNTIME_CHECKS=false` 跳过 MuJoCo 验证。`ARM_SIM_MAX_REPAIRS` 为服务器设置，默认 2，可取 0–2；仅调整未明确指定的推断装配间隙，不改变轴系、限位、质量或碰撞范围。指定 `ARM_SIM_PYTHON` 时需在该解释器安装 `scripts/requirements-validation.txt` 中的 MuJoCo 运行依赖；依赖不足直接拒绝。开发环境自动查找增加 `.runtime/scene-python`。
+模型交付使用 `generate-checked`，不能通过 `ARM_SIM_RUNTIME_CHECKS=false` 跳过 MuJoCo 验证。`ARM_SIM_MAX_REPAIRS` 为服务器设置，默认 6，可取 0–8；按碰撞零件调整外壳直径、轴向厚度、梁截面与端部壳体退让，不改变轴系、限位、质量或碰撞范围。指定 `ARM_SIM_PYTHON` 时需在该解释器安装 `scripts/requirements-validation.txt` 中的 MuJoCo 运行依赖；依赖不足直接拒绝。开发环境自动查找增加 `.runtime/scene-python`。
 
 验收结果存于最终包 `report/export_acceptance.json`，含每格式结论、资源核验、停止原因及修复历史；相关报告保留在 `report/repair_history/`。未通过的包通过 `x-model-package-status: diagnostic` 标记，网页不自动下载；可手动下载诊断包并查看干涉，不能进入场景仿真。通过 MuJoCo、但 USD 等格式待验证时标记 partial，只能使用证书中已通过的格式。模型报告 API 增加 `/api/generated-models/<id>/acceptance`。旧模型若只有格式检查或 runtime pending，也需重新导出验收。
+
+
+模型检查的可读页面为 `/api/generated-models/<id>/report`，保留原有 JSON 接口。网页的生成结果、场景模型拦截提示和三维查看器均链接到可读报告；报告展示每格式结论、零件干涉/待复核证据、对应关节姿态及各轮装配间隙修复记录。若记录了 worst_case，报告链接将三维页面定位到该采样姿态，显示实际生成的几何；这是诊断姿态，不是任务仿真回放。viewer 缓存包含检查报告版本，重验后不复用旧姿态。
+
+对带 checked_export 的模型，每次接入会重新读取并核对 manifest.files 中的资源指纹，拒绝修改、缺失、额外资源或符号链接。沿用生成器清单排除规则（manifest.json、validation.json、report.md 不计入资源指纹）；检查报告本身仍单独判定通过状态。历史无证书模型按原检查项判断，新导出必须提供验收记录。该检查用于发现验收后文件漂移，不构成数字签名或外部来源真实性证明。
+
+
+几何自动修复升级为 checked-export-v2：运动学中心距/轴系、tip、初始姿态、限位和物理参数锁定。首次解析出的质量/质心/惯量（包括原几何估算结果）会固定，后续不按新外壳重估；同一物理模型的驱动解析值必须一致。每轮尺寸最多减少20%，最低为初始40%与概念下限的较大者，详见生成 Skill；不自动改碰撞过滤/容差。达到边界仍失败时交付诊断结果，`selected_attempt` 指向保留的较好轮次，而非强制选择最后的失败修复。包内 `report/repaired_geometry.json` 保存最终几何参数；网页报告展示每项尺寸的前后值。
