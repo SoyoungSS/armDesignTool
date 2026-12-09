@@ -65,6 +65,7 @@ function optimizationSource(){
  return {draft,model:structuredClone(model),signature:JSON.stringify({draft,model})};
 }
 async function adoptOptimization(entry,signature,context={}){
+ if(entry.geometry_validation?.status!=='passed'||entry.geometry_validation.fine!==true||entry.geometry_validation.generator_review?.status!=='passed')throw Error('此优化方案缺少生成器几何与临界位姿精查证据，请重新优化后采纳。');
  if(state.busy||simulation.busy)throw Error('请等待当前计算或导出结束后采纳参数。');
  const source=optimizationSource();if(source.signature!==signature)throw Error('当前构型或参数已变化，此优化结果已过期，请重新优化。');
  validateDesignModel(entry.model,{require:'inertial_properties'});validateConfigurationDraft(entry.draft);
@@ -103,6 +104,7 @@ function generateDraft(estimate){
   if(previous)draft.revision=Math.max(draft.revision,previous.configuration.revision);
  const model=buildConfigurationModel(draft,{estimateMass:estimate});
   if(previous){
+    if(previous.simulation_dimensions)model.simulation_dimensions=structuredClone(previous.simulation_dimensions);
     const fields=previous.configuration.edited_fields??[];
     model.configuration.edited_fields=fields.filter(k=>/mass$|com$|range$/.test(k)||['name','payload','payloadCOM','gravity','mount','baseXYZ'].includes(k));
     if(model.configuration.edited_fields.length)model.configuration.modified_geometry=true;
@@ -114,6 +116,11 @@ function generateDraft(estimate){
       const old=previous.joints.find(j=>j.id===joint.id&&j.type===joint.type);
       if(old?.components?.some(c=>c.provenance.source!=='构型草稿概念估算'))joint.components=structuredClone(old.components);
       if(old?.simulation_limits)joint.simulation_limits=structuredClone(old.simulation_limits);
+      if(old?.mechanical_limits){
+        joint.mechanical_limits=joint.type==='prismatic'?[...joint.limits]:[...old.mechanical_limits];
+        joint.limits=[Math.max(old.limits[0],joint.mechanical_limits[0]),Math.min(old.limits[1],joint.mechanical_limits[1])];
+        if(joint.limits[0]>=joint.limits[1])throw Error('原工作限位与新机械行程不兼容，请先调整 '+joint.name+' 的尺寸或工作范围。');
+      }
       if(joint.type==='revolute'&&previous.configuration.edited_fields?.includes('j'+i+'range'))joint.limits=[...old.limits];
     }
     if(previous.base_components)model.base_components=structuredClone(previous.base_components);

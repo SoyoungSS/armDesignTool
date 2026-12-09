@@ -63,7 +63,7 @@ def check_geometry(model, data, specifications):
 
 
 class TaskCollisionChecks:
-    def __init__(self, model, contract):
+    def __init__(self, model, contract, gripper=None):
         self.model = model
         self.contract = contract
         self.policy = None
@@ -71,6 +71,8 @@ class TaskCollisionChecks:
         self.mode = contract.get('collision_path_mode')
         self.segments = 0
         self.generator_status = 'not_evaluated'
+        self.gripper=gripper
+        self.gripper_path_margins=[]
 
     def initialize(self, data, controller, inspection):
         try:
@@ -79,6 +81,9 @@ class TaskCollisionChecks:
             if inspection.get('ready_for_compile') is False or self.generator_status == 'failed':
                 raise ValueError('Generator rejected this model. Inspect model_inspection.json and validation.json.')
             self.policy = CollisionPolicy(self.model, self.contract.get('collision_policy'))
+            if self.gripper is not None and self.gripper.enabled:
+                self.policy.extra=self.gripper
+                self.policy.path_step_m=min(self.policy.path_step_m,self.gripper.clearance/2)
             if not self.contract.get('collision_policy'):
                 return
             check_inherited_parts(self.model, upstream.get('parts', []))
@@ -140,9 +145,18 @@ class TaskCollisionChecks:
                     expected_start = qpos.copy()
                 return qpos
 
-            self.failure = self.policy.check_path(
-                data, segment.get('cycle', cycle or 1), segment_phase, continuous_sample,
-                travel_bound_m=segment['travel_bound_m'], resolution_m=segment.get('resolution_m'))
+            old_margin=self.gripper.clearance if self.gripper is not None and self.gripper.enabled else None
+            try:
+                if old_margin is not None:
+                    margin=segment.get('gripper_clearance_m',old_margin)
+                    if isinstance(margin,bool) or not isinstance(margin,(int,float)) or not math.isfinite(margin) or margin<old_margin:
+                        raise ValueError('gripper_clearance_m must be finite and cannot reduce the runtime tool clearance')
+                    self.gripper.clearance=margin;self.gripper_path_margins.append(margin)
+                self.failure = self.policy.check_path(
+                    data, segment.get('cycle', cycle or 1), segment_phase, continuous_sample,
+                    travel_bound_m=segment['travel_bound_m'], resolution_m=segment.get('resolution_m'))
+            finally:
+                if old_margin is not None:self.gripper.clearance=old_margin
             self.segments += 1
             found = True
             if self.failure:
@@ -174,4 +188,6 @@ class TaskCollisionChecks:
         path = dict(mode=self.mode, segments_checked=self.segments,
                     reason=self.contract.get('collision_path_reason'))
         return dict(collision=summary, collision_failure=self.failure, collision_path=path,
-                    generator_collision_status=self.generator_status)
+                    generator_collision_status=self.generator_status,
+                    gripper_path_clearance_m={'minimum':min(self.gripper_path_margins),'maximum':max(self.gripper_path_margins)} if self.gripper_path_margins else None,
+                    gripper_collision=self.gripper.report() if self.gripper is not None else {'status':'not_evaluated'})

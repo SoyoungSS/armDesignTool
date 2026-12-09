@@ -16,6 +16,24 @@ ASSETS = Path(__file__).resolve().parents[2] / 'assets'
 
 
 class CollisionReviewTests(unittest.TestCase):
+    def test_generated_bearing_face_allows_contact_but_not_penetration(self):
+        from arm_sim.path_geometry import Primitive,mating_regions,in_fit
+        from arm_sim.math3d import forward
+        model=normalize(read_input(ASSETS/'seven-axis-driven.json'))
+        with tempfile.TemporaryDirectory() as temporary:
+            build_geometry(model,Path(temporary))
+            parts={p.id:p for link,g in model['geometry'].items() for item in g['parts'] if item['collision'] for p in [Primitive(link,item)]}
+            regions=mating_regions(model,parts)
+            pair,region=next((pair,r) for pair,r in regions.items() if r['kind']=='bearing_face')
+            a,b=map(parts.get,pair);frames=forward(model,model['poses']['initial'])
+            A,B=frames[a.link]@a.T,frames[b.link]@b.T
+            self.assertTrue(in_fit(region,a,b,A,B,1e-10))
+            offset=(A[:3,:3].T@(B[:3,3]-A[:3,3]))[2]
+            moved=B.copy();moved[:3,3]-=np.sign(offset)*A[:3,2]*.0002
+            self.assertFalse(in_fit(region,a,b,A,moved,1e-10))
+            misaligned=B.copy();misaligned[:3,3]+=A[:3,0]*.001
+            self.assertFalse(in_fit(region,a,b,A,misaligned,1e-10))
+
     def test_legal_shaft_and_interfering_shells_on_the_same_link_pair(self):
         raw = read_input(ASSETS / 'seven-axis-driven.json')
         model = normalize(raw)

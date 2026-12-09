@@ -125,7 +125,7 @@ def normalize(raw):
         if j['child'] in links or j['child'] in ['world','tool_frame']: raise InputError('duplicate/reserved link '+j['child'])
         links.add(j['child']); parent=j['child']
         if j['type']=='fixed':
-            if any(k in j for k in ['axis','limits','limits_deg','limits_mm']): raise InputError(nm+': fixed forbids axis/limits')
+            if any(k in j for k in ['axis','limits','limits_deg','limits_mm','mechanical_limits']): raise InputError(nm+': fixed forbids axis/limits')
         else:
             a=np.array(vector(j['axis'],nm+'.axis')); norm=np.linalg.norm(a)
             if norm<1e-12: raise InputError(nm+'.axis: zero vector')
@@ -138,6 +138,9 @@ def normalize(raw):
             scale={'limits':1,'limits_deg':math.pi/180,'limits_mm':.001}[key]
             j['limits']=[v*scale for v in vector(j[key],nm+'.limits',2)]
             if j['limits'][0]>=j['limits'][1]: raise InputError(nm+': lower limit must be below upper')
+            if 'mechanical_limits' in j:
+                j['mechanical_limits']=vector(j['mechanical_limits'],nm+'.mechanical_limits',2)
+                if j['mechanical_limits'][0]>j['limits'][0] or j['mechanical_limits'][1]<j['limits'][1] or j['mechanical_limits'][0]>=j['mechanical_limits'][1]:raise InputError(nm+': working limits must stay inside mechanical limits')
     if names & links: raise InputError('joint and link names must not collide in USD namespace: '+str(names & links))
     m={'name':name,'joints':js,'tip':transform(m['tip'],'model.tip')}
     ins=d['installation']; ins={'base_in_world':transform(ins.get('base_in_world',IDENTITY),'installation.base_in_world'), 'gravity_world_m_s2':vector(ins.get('gravity_world_m_s2',[0,0,-9.81]),'gravity_world_m_s2')}

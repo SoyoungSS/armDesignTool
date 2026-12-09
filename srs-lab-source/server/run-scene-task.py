@@ -15,6 +15,7 @@ s=Session(project)
 summary={'run_directory':str(s.run),'preflight':a.preflight}
 if a.preflight:
     s.rec.close();s.events.close()
+    if s.object_task:s.object_task.close()
     summary['ok']=not bool(s.checks.failure)
     Path(a.summary).write_text(json.dumps(summary),encoding='utf8')
     raise SystemExit(0 if summary['ok'] else 2)

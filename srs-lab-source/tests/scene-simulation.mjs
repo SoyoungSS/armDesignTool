@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtemp,readFile,writeFile,rm,mkdir,symlink} from 'node:fs/promises';
+import {mkdtemp,readFile,writeFile,rm,mkdir,symlink,stat} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
-import {validateSceneInput,validateScenePlan,createScenePlan,getSceneJob,runSceneJob,sceneJobSnapshot,cancelSceneJob,sceneArtifact,scenePython,refreshSceneExports} from '../server/scene-simulation.mjs';
+import {validateSceneInput,validateScenePlan,createScenePlan,getSceneJob,runSceneJob,sceneJobSnapshot,cancelSceneJob,sceneArtifact,scenePython,refreshSceneExports,sceneArchive} from '../server/scene-simulation.mjs';
 import {generatedModelList,generatedModelViewer} from '../server/generated-models.mjs';
 import {registerSceneModel,listSceneModels,containedFile} from '../server/scene-storage.mjs';
 const fixture=fileURLToPath(new URL('./fixtures/scene-agent.mjs',import.meta.url));
@@ -51,6 +51,12 @@ test('approved scene runs the real Skill, loads and replay',{timeout:120000},asy
  const automatic=await createScenePlan({description:'repair-once',auto_run:true}, {...env,ARM_SCENE_MAX_SIM_SECONDS:'.4'});
  const automaticResult=await waitJob(automatic.id,env);assert.equal(automaticResult.status,'completed',JSON.stringify(automaticResult));assert.equal(automaticResult.input.model_id,model.id);assert.equal(automaticResult.plan.cycles,1);assert.equal(automaticResult.plan.max_time_s,.4);assert.equal(automaticResult.result.assumption_policy,'concept');assert.ok(automaticResult.events.some(event=>event.message.includes('自动修复一次')));
  const executedContractPath=await sceneArtifact(automatic.id,automaticResult.result.run_path+'/input/task_contract.json',env);const executedContract=JSON.parse(await readFile(executedContractPath));assert.equal(executedContract.assumption_authorization.kind,'delegated_concept_defaults');assert.equal(executedContract.confirmation.evidence.authorization_type,'delegated_concept_defaults');
+ const budgetJob=await createScenePlan({description:'budget-adjust',model_id:model.id,auto_run:true},env);
+ const budgetResult=await waitJob(budgetJob.id,env);assert.equal(budgetResult.status,'completed',JSON.stringify(budgetResult));assert.equal(budgetResult.plan.max_time_s,2);
+ const budgetContract=JSON.parse(await readFile(await sceneArtifact(budgetJob.id,budgetResult.result.run_path+'/input/task_contract.json',env)));
+ assert.ok(Math.abs(budgetContract.confirmation.evidence.timing_adjustment.required_s-.702)<1e-10);assert.equal(budgetContract.max_time_s,2);
+ const explicitJob=await createScenePlan({description:'budget-adjust',model_id:model.id,max_time_s:.4,auto_run:true},env);
+ const explicitResult=await waitJob(explicitJob.id,env);assert.equal(explicitResult.status,'failed');assert.equal(explicitResult.plan.max_time_s,.4);assert.match(explicitResult.error,/至少需要/);
  const revision=await createScenePlan({description:'速度减半',previous_job_id:automatic.id},env);await waitJob(revision.id,env);const revisionJob=await getSceneJob(revision.id,env);assert.equal(revisionJob.previous.id,automatic.id);assert.equal(revisionJob.previous.input.description,'repair-once');
  const replay=JSON.parse(await readFile(await sceneArtifact(job.id,'viewer.json',env)));assert.ok(replay.frames.length>1);assert.ok(replay.frames.every(frame=>frame.phase==='hold'));
  const csv=finished.result.artifacts.find(a=>a.path===finished.result.run_path+'/data/joints.csv');assert.ok(csv);assert.match(await readFile(await sceneArtifact(job.id,csv.path,env),'utf8'),/J1/);
@@ -58,6 +64,9 @@ test('approved scene runs the real Skill, loads and replay',{timeout:120000},asy
  const entry=finished.result.joint_exports.modules[0];assert.equal(entry.joint,'J1');assert.equal(entry.state_samples,finished.result.measured.samples);
  const html=await readFile(await sceneArtifact(job.id,finished.result.run_path+'/'+finished.result.joint_exports.html,env),'utf8');assert.match(html,/data:image\/svg\+xml;base64,/);assert.match(html,/data-joint="J1"/);
  const perJoint=await readFile(await sceneArtifact(job.id,finished.result.run_path+'/'+entry.state_csv,env),'utf8');assert.match(perJoint,/position_deg/);assert.match(perJoint,/force_x_N/);
+ const archives=await Promise.all([sceneArchive(job.id,env),sceneArchive(job.id,env)]);assert.equal(archives[0],archives[1]);
+ const archiveTime=(await stat(archives[0])).mtimeMs;await sceneArchive(job.id,env);assert.equal((await stat(archives[0])).mtimeMs,archiveTime);
+ const zipCheck=spawnSync(scenePython(env),['-c','import sys,zipfile;z=zipfile.ZipFile(sys.argv[1]);assert z.testzip() is None;assert "index.html" in z.namelist();assert "data/joints.csv" in z.namelist();assert not any(n.startswith("source/") for n in z.namelist())',archives[0]],{encoding:'utf8'});assert.equal(zipCheck.status,0,zipCheck.stderr);
  const refreshed=await refreshSceneExports(job.id,env);assert.deepEqual(refreshed.result.measured,finished.result.measured);assert.equal(refreshed.status,'completed');assert.equal(refreshed.result.joint_exports.status,'exported');
  const matchingMetadata=JSON.parse(await readFile(metadataPath));Object.assign(matchingMetadata,{configuration:{decision_id:context.decision_id,revision:1},design_model_sha256:context.model_sha256});await writeFile(metadataPath,JSON.stringify(matchingMetadata));
  const matching=await createScenePlan({description:'同构型模型',cycles:1,max_time_s:.4,configuration_context:context},env);const matchingPlan=await waitJob(matching.id,env);assert.equal(matchingPlan.input.model_id,model.id);assert.equal(matchingPlan.status,'ready');
@@ -65,4 +74,9 @@ test('approved scene runs the real Skill, loads and replay',{timeout:120000},asy
  const other=await registerSceneModel(attempt.run_directory,{name:'different export'},env);
  const next=await createScenePlan({description:'不同模型不继承旧控制器',model_id:other.id,previous_job_id:job.id,cycles:1,max_time_s:.4},env);await waitJob(next.id,env);assert.equal((await getSceneJob(next.id,env)).previous,null);assert.equal((await getSceneJob(next.id,env)).input.previous_context_ignored,'different_model_version');
  }finally{await rm(root,{recursive:true,force:true});}
+});
+
+test('Agent construction timeout reports failure explicitly rather than proxy success',async()=>{
+ const root=await mkdtemp(path.join(tmpdir(),'arm-scene-timeout-')),env={...external,ARM_SCENE_STORAGE:root,ARM_SCENE_AGENT_TIMEOUT_MS:'50'};
+ try{const job=await createScenePlan({description:'slow'},env);const result=await waitJob(job.id,env);assert.equal(result.status,'failed');assert.match(result.error,/构建超时/);assert.match(result.error,/不会切换为载荷代理/);assert.equal(result.result.completion.request_fulfilled,false);}finally{await rm(root,{recursive:true,force:true});}
 });

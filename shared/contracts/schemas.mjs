@@ -16,7 +16,7 @@ const simulationDimensions=object({
   rules:object({width_ratio:positive,min_width_m:positive,max_width_m:positive,module_ratio:positive},[]),
   appearance:object({detail_level:{enum:[0,1]},assembly_clearance_m:positive,assembly_clearance_mm:positive},[])},[]);
 const simulationLimits=object({effort:positive,velocity:positive},[]);
-const joint=object({id:text,name:text,type:{enum:['revolute','prismatic','fixed']},origin:pose,axis:vec,limits:list(number,2,2),simulation_limits:simulationLimits,components:list(component,0,100)},['id','name','type','origin']);
+const joint=object({id:text,name:text,type:{enum:['revolute','prismatic','fixed']},origin:pose,axis:vec,limits:list(number,2,2),mechanical_limits:list(number,2,2),simulation_limits:simulationLimits,components:list(component,0,100)},['id','name','type','origin']);
 const payload=object({mass_kg:{type:'number',minimum:0,maximum:1e9},com_in_tip_m:vec,provenance:source});
 const header=name=>({schema_name:{const:name},schema_version:{const:'1.0'}});
 const configuration=object({decision_id:text,confirmed_at:text,template_id:{enum:['serial6','srs7','scara4','cartesian3','custom_serial']},topology:{const:'serial'},joint_sequence:text,

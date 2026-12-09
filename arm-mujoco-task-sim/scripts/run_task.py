@@ -10,6 +10,7 @@ from pathlib import Path
 import platform
 import random
 import shutil
+from storage_budget import estimate as estimate_storage, check_space
 import subprocess
 import sys
 import time
@@ -19,6 +20,10 @@ from runtime import mj, np, dump, Recorder
 from collision_checks import TaskCollisionChecks
 from recording_contract import resolve as resolve_recording
 from goal_checks import check as check_goals
+from object_task import ObjectTransfer
+from timing_budget import check as check_timing
+from control_probe import check as check_control
+from gripper_collision import GripperCollision
 
 
 class Session:
@@ -28,6 +33,10 @@ class Session:
         self.run = self.project/self.c.get('output_root','runs')/(datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')+'-'+uuid.uuid4().hex[:8])
         self.run.mkdir(parents=True)
         for folder in ['input','data','figures','reports','logs']: (self.run/folder).mkdir()
+        timing = check_timing(self.c, self.project)
+        dump(self.run/'reports/timing_budget.json', timing)
+        if timing['status'] == 'failed':
+            raise ValueError(f"Execution needs {timing['required_time_s']:.3f} s but max_time_s={timing['available_time_s']:.3f}; see reports/timing_budget.json")
         dump(self.run/'input/task_contract.json',self.c)
         copied = {}
         # Snapshot the executable project assets so subsequent edits do not alter provenance.
@@ -55,6 +64,11 @@ class Session:
         joints, sections, coverage = resolve_recording(self.m, self.c, inspection)
         self.c['robot_joints'] = joints
         dump(self.run/'reports/load_coverage.json', coverage)
+        storage = estimate_storage(self.c,len(joints),len(sections),int(self.m.nsensordata),self.m.nu,
+                                   len(self.c.get('task_acceptance',{}).get('objects',[])),shutil.disk_usage(self.run).free)
+        dump(self.run/'reports/storage_budget.json',storage)
+        if storage['status']=='failed':
+            raise OSError(f"STORAGE_BUDGET_LOW: need approximately {storage['estimated_required_bytes']/1024**3:.2f} GiB free for this recording/export; see reports/storage_budget.json")
         limits_path = self.run/'input/assets/joint_limits.json'
         limits = json.loads(limits_path.read_text(encoding='utf-8')) if limits_path.is_file() else {'joints':{}}
         for name in self.c['robot_joints']:
@@ -83,6 +97,13 @@ class Session:
         dump(self.run/'reports/goal_validation.json', goal_validation)
         if goal_validation['status'] == 'failed':
             raise ValueError('Goal predicate controls failed; see reports/goal_validation.json')
+        control_probe = check_control(module, self.m, self.d, self.c, self.run/'logs/control-probe')
+        dump(self.run/'reports/control_probe.json', control_probe)
+        if control_probe['status'] == 'failed':
+            raise ValueError('Initial controller call failed: '+control_probe['error']+'; see reports/control_probe.json')
+        self.gripper_collision=GripperCollision(self.m,self.d,self.c,self.project/self.c['scene'])
+        reference_model=mj.MjModel.from_xml_path(inspection['entry']) if self.c.get('task_acceptance') and inspection.get('entry') else None
+        self.object_task=ObjectTransfer(self.m,self.d,self.c,self.run,reference_model=reference_model) if self.c.get('task_acceptance',{}).get('kind')=='object_transfer' else None
         self.rec = Recorder(self.m,self.run/'data',self.c['robot_joints'],self.c['end_effector_sites'],sections,coverage)
         self.events = (self.run/'data/events.jsonl').open('w',encoding='utf-8')
         self.last_phase = None; self.done = False; self.reason = 'running'; self.finalized = False
@@ -90,10 +111,11 @@ class Session:
         self.started = time.perf_counter(); self.steps = 0
         self.sample_observer = None
         mj.mj_forward(self.m, self.d)
-        self.checks = TaskCollisionChecks(self.m, self.c)
+        self.checks = TaskCollisionChecks(self.m, self.c,self.gripper_collision)
         self.checks.initialize(self.d, self.controller, inspection)
         self.preflight = dict(self.checks.report(), scope='initialized scene and available planned path')
         dump(self.run/'reports/preflight.json', self.preflight)
+        dump(self.run/'reports/gripper_collision.json',self.gripper_collision.report())
         if self.checks.failure:
             self.stop_for_collision()
 
@@ -104,6 +126,7 @@ class Session:
 
     def tick(self):
         if self.done: return
+        if self.steps%1000==0:check_space(self.run)
         m,d = self.m,self.d
         mj.mj_forward(m,d)
         state = (d.qpos.copy(),d.qvel.copy(),float(d.time))
@@ -114,15 +137,20 @@ class Session:
         if type(cycle) is not int or not 1 <= cycle <= self.c['cycles']: raise ValueError('Invalid cycle counter')
         mj.mj_forward(m,d)
         if not all(np.isfinite(a).all() for a in [d.qpos,d.qvel,d.qacc,d.qfrc_actuator,d.ctrl]): raise RuntimeError('Nonfinite dynamics')
+        if self.object_task:
+            self.object_task.observe(d,cycle)
+            if self.object_task.failure:self.done=True;self.reason='object_task_violation'
         self.rec.sample(d,cycle,phase)
         if self.sample_observer is not None: self.sample_observer(d,cycle)
         if (cycle,phase)!=self.last_phase:
-            self.events.write(json.dumps(dict(time_s=float(d.time),cycle=cycle,phase=phase),ensure_ascii=False)+'\n'); self.last_phase=(cycle,phase)
+            self.events.write(json.dumps(dict(time_s=float(d.time),cycle=cycle,phase=phase),ensure_ascii=False)+'\n'); self.events.flush(); self.last_phase=(cycle,phase)
         for event in meta.get('events',[]): self.events.write(json.dumps(dict(time_s=float(d.time),event=event),ensure_ascii=False)+'\n')
+        if meta.get('events'):self.events.flush()
         self.checks.observe(d, cycle, phase, meta)
         if self.checks.failure:
             self.stop_for_collision()
             return
+        if self.done:return
         if meta.get('done'):
             self.done=True; self.reason='task_finished'; return
         if self.steps*self.c['dt_s'] >= self.c['max_time_s']-1e-10:
@@ -137,11 +165,17 @@ class Session:
         try: evaluation=self.controller.evaluate(self.m,self.d)
         except Exception as e: evaluation=dict(success=False,evaluation_error=repr(e))
         collision = self.checks.report()
+        acceptance=self.object_task.report(self.d) if self.object_task else None
+        if self.object_task:self.object_task.close();dump(self.run/'reports/task_acceptance.json',acceptance)
         passed = (error is None and self.reason=='task_finished' and evaluation.get('success') is True
                   and evaluation.get('cycles_completed')==self.c['cycles'] and
-                  (not self.c.get('collision_policy') or collision['collision']['status']=='passed'))
+                  (not self.c.get('collision_policy') or collision['collision']['status']=='passed') and
+                  (acceptance is None or acceptance['status']=='passed'))
+        if acceptance is not None and acceptance['status']!='passed' and self.reason=='task_finished':self.reason='object_acceptance_failed'
         result=dict(status='passed' if passed else 'incomplete_or_failed',reason=self.reason,error=error,duration_s=float(self.d.time),steps=self.steps,samples=self.rec.samples,wall_time_s=time.perf_counter()-self.started,evaluation=evaluation,warnings=[int(w.number) for w in self.d.warning])
+        if acceptance is not None:result['task_acceptance']=acceptance
         result.update(collision)
+        dump(self.run/'reports/gripper_collision.json',self.gripper_collision.report())
         self.result = result
         dump(self.run/'reports/result.json',result)
         if self.rec.samples == 0:
@@ -276,6 +310,7 @@ if __name__=='__main__':
     if a.preflight:
         s.events.close()
         s.rec.close()
+        if s.object_task:s.object_task.close()
         print(json.dumps(dict(run=str(s.run), **s.preflight), ensure_ascii=False, indent=2))
         raise SystemExit(2 if s.checks.failure else 0)
     try:

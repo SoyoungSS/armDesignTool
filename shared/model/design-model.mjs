@@ -34,8 +34,8 @@ export function validateDesignModel(model,{require:required='geometry'}={}){
   for(const [i,j] of model.joints.entries()){
     const p=`$.joints[${i}]`;
     if(j.name==='tip')invalid(p+'.name','tip is a reserved frame');
-    if(j.type==='fixed'){if('axis'in j||'limits'in j)invalid(p,'fixed joint must omit axis/limits');if('simulation_limits'in j)invalid(p+'.simulation_limits','fixed joint has no drive');}
-    else {if(!j.axis||Math.hypot(...j.axis)<1e-12)invalid(p+'.axis','nonzero axis required');if(!j.limits||j.limits[0]>=j.limits[1])invalid(p+'.limits','increasing limits required');}
+    if(j.type==='fixed'){if('axis'in j||'limits'in j)invalid(p,'fixed joint must omit axis/limits');if('simulation_limits'in j)invalid(p+'.simulation_limits','fixed joint has no drive');if('mechanical_limits'in j)invalid(p+'.mechanical_limits','fixed joint has no mechanical travel');}
+    else {if(!j.axis||Math.hypot(...j.axis)<1e-12)invalid(p+'.axis','nonzero axis required');if(!j.limits||j.limits[0]>=j.limits[1])invalid(p+'.limits','increasing limits required');if(j.mechanical_limits&&(j.mechanical_limits[0]>=j.mechanical_limits[1]||j.limits[0]<j.mechanical_limits[0]||j.limits[1]>j.mechanical_limits[1]))invalid(p+'.mechanical_limits','working limits must stay inside mechanical travel');}
     if(!j.components)missingMass.push(p+'.components');
     unique((j.components??[]).map(c=>c.name),p+'.components');
     for(const [k,c] of (j.components??[]).entries()){

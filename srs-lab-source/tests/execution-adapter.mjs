@@ -38,3 +38,10 @@ test('timeout, cancellation and output limits stop execution',async()=>{
   await assert.rejects(pending,/cancel-test/);
   await assert.rejects(runProcess(process.execPath,['-e',"console.log('x'.repeat(10000))"],{maxBuffer:100}),/SKILL_OUTPUT_TOO_LARGE/);
 });
+test('partial process diagnostics survive a timeout',async()=>{
+  const streamed=[];
+  await assert.rejects(runProcess(process.execPath,['-e',"process.stderr.write('planning path 2');setInterval(()=>{},1000)"],{timeoutMs:500,onOutput:(stream,chunk)=>streamed.push([stream,chunk.toString()])}),error=>{
+    assert.equal(error.message,'SKILL_TIMEOUT');assert.match(error.stderr,/planning path 2/);return true;
+  });
+  assert.ok(streamed.some(([stream,text])=>stream==='stderr'&&text.includes('planning path 2')));
+});

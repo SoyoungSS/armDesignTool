@@ -151,6 +151,39 @@ try{
  assert.match(nodes.criticalSceneStatus.textContent,/手动预览/);
  nodes.criticalReset.onclick();
  assert.equal(vm.runInContext('JSON.stringify(criticalScene.preview.tip_axes_world)',sandbox),original);
+ // Selecting a joint does not switch the critical-load case or alter Skill results.
+ const calculationSnapshot=JSON.stringify(staticResult);
+ nodes.criticalJointPick.value='fr3_joint4';nodes.criticalJointPick.onchange();
+ assert.equal(nodes.criticalPosePick.value,'fr3_joint7');
+ assert.equal(vm.runInContext('criticalScene.preview.selected_joint.name',sandbox),'fr3_joint4');
+ nodes.criticalJointRange.value='-45';nodes.criticalJointRange.oninput({target:nodes.criticalJointRange});
+ assert.ok(Math.abs(Number(nodes.criticalJointNumber.value)+45)<.001);
+ assert.match(nodes.criticalPoseValues.textContent,/fr3_joint4 -45.00/);
+ nodes.criticalJointNumber.value='9999';nodes.criticalJointNumber.onchange({target:nodes.criticalJointNumber});
+ assert.ok(Number(nodes.criticalJointNumber.value)<=Number(nodes.criticalJointNumber.max)+.001);
+ nodes.criticalReset.onclick();
+ assert.equal(JSON.stringify(staticResult),calculationSnapshot);
+ nodes.criticalJointRange.value='-90';nodes.criticalJointRange.oninput({target:nodes.criticalJointRange});
+ // Coincident hit targets must use the explicitly selected joint, not the frontmost one.
+ vm.runInContext("criticalScene.jointHits=[{name:'fr3_joint1',x:100,y:100,radius:20},{name:'fr3_joint4',x:100,y:100,radius:20}]",sandbox);
+ const beforeCoincident=Number(nodes.criticalJointNumber.value);
+ criticalCanvas.onpointerdown(event(100,100));criticalCanvas.onpointermove(event(115,100));criticalCanvas.onpointerup();
+ assert.equal(nodes.criticalJointPick.value,'fr3_joint4');
+ assert.ok(Number(nodes.criticalJointNumber.value)>beforeCoincident);
+ assert.equal(JSON.stringify(staticResult),calculationSnapshot);
+ // Linear joints use millimetres in the controls, while replay/FK retain SI metres.
+ const templates=await import(url.pathToFileURL(path.resolve('../shared/model/configuration.mjs')).href);
+ const {prepareRequests}=await import(url.pathToFileURL(path.resolve('server/module-specs.mjs')).href);
+ const linearModel=templates.buildConfigurationModel(templates.fillConceptParameters(templates.createConfigurationDraft({template_id:'cartesian3'})),{estimateMass:true});
+ const linearRequest=prepareRequests(linearModel).statics;linearRequest.options.search.samples=8;
+ const linearResult=analyzeStatics(linearRequest);
+ sandbox.linearRequest=JSON.stringify(linearRequest);sandbox.linearStatics={payload:{result:linearResult,execution},view:staticsClient.makeStaticsViewModel({result:linearResult,execution})};
+ vm.runInContext("skillInput=linearRequest;skillData=linearStatics;skillRunSignature=skillKey();render()",sandbox);
+ nodes.criticalPosePick.value=linearResult.joint_names[0];await vm.runInContext('setupCriticalScene()',sandbox);
+ assert.match(nodes.criticalJointLimits.textContent,/mm/);
+ nodes.criticalJointNumber.value='50';nodes.criticalJointNumber.onchange({target:nodes.criticalJointNumber});
+ assert.match(nodes.criticalPoseValues.textContent,/50.00 mm/);
+ assert.equal(nodes.criticalJointRange.value,'50');
 
 }catch(e){console.error('Workspace UI failure:',e);throw e;}
 finally{fs.rmSync(workspaceTemp,{recursive:true,force:true});}

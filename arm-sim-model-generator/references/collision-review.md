@@ -15,4 +15,6 @@
 
 **声明设计接触面。** 输入顶层可选 `contact_surfaces` 数组。每项给出 `part`（如 `wrist_link/flange`）、`point_link_m`（该连杆局部系中的三维视觉表面点）、`tolerance_m` 和 `source`（图纸、公差或获准测试依据）。可为同一接触面指定多个点。若点偏离视觉表面，先复核坐标系；若点位于视觉表面而代理有明显偏差，调整对应物理表示。外观装饰和交互用触面分别判读。
 
+**优化器共用的几何约束。** 工作限位 `limits` 可在声明的机械边界 `mechanical_limits` 内收窄；移动轴导轨的外形仍按机械行程生成。共享路径检查只对生成器明确命名、同轴且居中的空心定子与输出盘承认轴承端面设计接触；正穿透、横向错位及其他相邻零件仍须检查，不能整体排除相邻连杆。参数优化精查还必须调用本生成器原有的零件碰撞复核，结果为 `failed` 或 `needs_review` 时不得推荐或采纳。
+
 **可复现样例。** `python -m unittest discover -s scripts/tests -p test_collision_review.py -v` 取生成的定子和输出轴测合法配合，再在同样的两条连杆上加入相交壳体。另测法兰面与缩短的代理，以及实际斜轴滑台的导轨配合和回缩干涉。正例 `assets/two-revolute-driven.json` 提供完整质量、惯量、两轴驱动和初始状态。用 `python scripts/generate.py generate --input assets/two-revolute-driven.json --output output --targets urdf mujoco` 生成，按任务 skill 入口检查这个 output 后可接入任务。`skew-prismatic.json` 会指出肩部梁与滑块干涉，`seven-axis-driven.json` 会报告壳体等零件对。优先复查发生姿态、轴线、部件布局、滑块完整行程与外壳留空，再重新生成。更改质量、限位或任务工况须有相应设计依据。

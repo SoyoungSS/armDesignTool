@@ -132,7 +132,7 @@ def build_geometry(n,folder):
             rec['clearance_warning']='short span compared with housing diameter; interference check required'
             if 'diameter_m' in module or 'diameter_mm' in module: n['notes'].append(link+': design housing diameter exceeds installation span; dimension/assembly conflict')
         if down and down['type']=='prismatic':
-            O=tf(down['origin']); a=O[:3,:3]@np.array(down['axis']); low,high=down['limits']; length=high-low+axial*1.5
+            O=tf(down['origin']); a=O[:3,:3]@np.array(down['axis']); low,high=down.get('mechanical_limits',down['limits']); length=high-low+axial*1.5
             center=O[:3,3]+a*(low+high)/2
             parts.append(part('rail','chamfer',[width*.55,thick*.4,length],tf(R=align_z(a),p=center),'joint'))
             rec['rail']='parent-owned guide spans full travel; child owns slider'

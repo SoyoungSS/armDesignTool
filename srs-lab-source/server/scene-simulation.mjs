@@ -7,12 +7,13 @@ import {executeAgentTask,runProcess} from './execution-adapter.mjs';
 import {codexReadiness} from './codex-runtime.mjs';
 import {sceneRoot,sceneModel,writeJSON,containedFile,validId,listSceneModels} from './scene-storage.mjs';
 import {assertSceneReady} from './scene-readiness.mjs';
+import {taskRequirements,assertExecutionScope,completionSummary,sceneAgentTimeout} from './scene-requirements.mjs';
 import {isConcept,conceptPolicy,completeConceptPlan} from './scene-policy.mjs';
 const skillDefault=fileURLToPath(new URL('../../arm-mujoco-task-sim',import.meta.url));
 const bridge=fileURLToPath(new URL('./adapters/codex-scene-bridge.mjs',import.meta.url));
 const runner=fileURLToPath(new URL('./run-scene-task.py',import.meta.url));
 const viewer=fileURLToPath(new URL('./prepare-viewer.py',import.meta.url));
-const core=['SKILL.md','references/intake.md','references/adapter.md','references/outputs.md','references/load-spectrum.md','references/collision.md','references/concept-trial.md'];
+const core=['SKILL.md','references/intake.md','references/adapter.md','references/outputs.md','references/load-spectrum.md','references/collision.md','references/concept-trial.md','references/object-transfer.md'];
 const jobs=new Map();
 const error=(message,code='INVALID_INPUT')=>Object.assign(Error(message),{code});
 const digest=value=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -52,6 +53,8 @@ export function validateSceneInput(raw,env=process.env){
   if(input.max_time_s>Number(env.ARM_SCENE_MAX_SIM_SECONDS||120))throw error('仿真时长超过服务器当前限制。');
   input.assumption_policy=raw.assumption_policy??'concept';
   if(!['concept','strict'].includes(input.assumption_policy))throw error('未知的试算模式。');
+  input.execution_scope=raw.execution_scope??'task';
+  if(!['task','load_proxy'].includes(input.execution_scope))throw error('请选择实际任务仿真或仅载荷代理试算。');
   input.auto_run=input.assumption_policy==='concept'&&raw.auto_run===true;
   input.previous_job_id=raw.previous_job_id||null;if(input.previous_job_id&&!validId(input.previous_job_id))throw error('上一任务编号无效。');
   if(raw.configuration_context!=null){
@@ -70,6 +73,7 @@ export function validateScenePlan(plan,input,model,env=process.env){
   for(const key of ['follow_up_questions','blocking_issues']){plan[key]??=[];if(!strings(plan[key]))throw error('补充建议或执行阻塞格式无效。','INVALID_AGENT_RESULT');}
   plan.simulation_scope??=isConcept(input)&&!plan.ready_to_run&&plan.missing_inputs.length?'load_proxy':'task';if(!['task','load_proxy'].includes(plan.simulation_scope))throw error('未知的仿真范围。','INVALID_AGENT_RESULT');
   if(isConcept(input))completeConceptPlan(plan,input,model,env);
+  assertExecutionScope(plan.simulation_scope,input);
   if(!model)plan.missing_inputs.push('请选择已生成的完整 MuJoCo 模型。');
   if(!Number.isInteger(plan.cycles)||plan.cycles<1||plan.cycles>1000)plan.missing_inputs.push('请明确仿真轮数或单次任务范围。');
   if(typeof plan.max_time_s!=='number'||!Number.isFinite(plan.max_time_s)||plan.max_time_s<=0)plan.missing_inputs.push('请明确本次最大仿真时长。');
@@ -82,8 +86,8 @@ export function validateScenePlan(plan,input,model,env=process.env){
   plan.ready_to_run=plan.ready_to_run&&plan.missing_inputs.length===0;
   return plan;
 }
-function publicJob(job){return {id:job.id,status:job.status,stage:job.stage,input:job.input,model:job.model?.metadata??null,plan:job.plan??null,
-  plan_sha256:job.plan_sha256??null,result:job.result??null,error:job.error??null,created_at:job.created_at,updated_at:job.updated_at,events:job.events??[]};}
+function publicJob(job){return {id:job.id,status:job.status,stage:job.result?.simulation_scope==='load_proxy'&&['completed','proxy_completed'].includes(job.status)?'载荷代理试算完成，原场景任务未完成':job.stage,input:job.input,model:job.model?.metadata??null,plan:job.plan??null,
+  plan_sha256:job.plan_sha256??null,result:job.result?{...job.result,completion:completionSummary(job.input,job.result)}:null,error:job.error??null,created_at:job.created_at,updated_at:job.updated_at,events:job.events??[]};}
 async function save(job){job.updated_at=new Date().toISOString();job.writeQueue=(job.writeQueue??Promise.resolve()).then(()=>writeJSON(path.join(job.directory,'job.json'),publicJob(job)));await job.writeQueue;}
 async function stage(job,status,label){job.status=status;job.stage=label;job.events.push({at:new Date().toISOString(),message:label});await save(job);}
 export async function getSceneJob(id,env=process.env){
@@ -105,13 +109,13 @@ async function runAgent(job,operation){
   const inputPath=path.join(job.directory,operation==='scene.plan'?'request.json':'approved-task.json'),outputPath=path.join(job.directory,operation==='scene.plan'?'plan.json':'prepared.json');
   const sources=await Promise.all(core.map(async file=>({path:file,text:await readFile(path.join(skill,file),'utf8')})));
   if(operation==='scene.plan')await writeJSON(inputPath,{input:job.input,model:job.model?.metadata??null,previous_task:job.previous??null,assumption_policy:conceptPolicy(job.input,env,job.previous?.plan)});
-  await executeAgentTask({operation,skill:'arm-mujoco-task-sim',cwd:project,inputPath,outputPath,timeoutMs:Number(env.ARM_SCENE_AGENT_TIMEOUT_MS||300000),signal:job.controller.signal,
-    context:{assumption_policy:job.input.assumption_policy,supplied_sources:sources,paths:{skill,project,model:job.model?.directory??null,python:scenePython(env),inspection:path.join(project,'model_inspection.json'),approval:path.join(job.directory,'approval.json')},
+  try{await executeAgentTask({operation,skill:'arm-mujoco-task-sim',cwd:project,inputPath,outputPath,timeoutMs:sceneAgentTimeout(job.input,operation,env),signal:job.controller.signal,
+    context:{assumption_policy:job.input.assumption_policy,execution_scope:job.input.execution_scope??'task',task_requirements:job.input.task_requirements??taskRequirements(job.input),supplied_sources:sources,paths:{skill,project,model:job.model?.directory??null,python:scenePython(env),inspection:path.join(project,'model_inspection.json'),approval:path.join(job.directory,'approval.json')},
       instructions:operation==='scene.plan'?
-        '按 Skill 生成可以实现的场景方案。input.assumption_policy=concept 时已委托常规补齐并优先试算：读取 concept-trial.md，轮数/节拍/工具/环境/摩擦/判据/控制策略不完整时自行选常规值并写入 assumptions/physics，不把一般缺项当 blocking_issues。默认一轮、低速平滑、5s左右周期和约1s稳定、10s超时上限；按实际限速调整。无法精细模拟接触时先构建标明 load_proxy 的载荷代理，说明原任务哪些动作未验证。missing_inputs 仅作后续建议，blocking_issues 只放模型不可读/无法编译/拓扑等真正执行阻塞。不要因上游部分姿态碰撞未通过就立即放弃，可在限位内规划安全场景起点并记录。保留用户明确值。previous_task 是上一场景，上述描述可以是“速度减半、物体改1kg”等增量修改，未修改项沿用。strict 模式仍需关键参数齐备并等待审阅。来源写真实相对路径；mode=headless+浏览器回放。':
-        '按 approved-task.json 的场景方案实现 task_contract.json、scene、assets、plan/strategy.json、code/task.py，读取 inspection、concept-trial.md、scene-strategy.md 与相关适配器。概念模式已授权补齐常规参数，不因普通物理缺项返回 ready=false；用实际具体值写 assumptions、资产清单和合同，未精细表达的工具/接触可改为明确的 load_proxy 并返回 simulation_scope。若 repair_feedback 存在，依据真实诊断修复一次：只改项目场景/代码/受委托假设，不删除碰撞、不改原模型、不突破用户硬约束。robot_joints="all"，mode="headless"，output_root="runs"，cycles/max_time_s 必须等于给定计划；保留原驱动限幅、安装与全关节测点，已有负载不重复添加。原 source 和 Skill 只读；任务场景可在限位内选可行初姿态并记录，用户明确要求的起点除外。不要执行 run_task/preflight/analyze 或伪造报告；控制器不得覆写 qpos/qvel/time 或调用 mj_step。evaluate 和正负例判据须来自物理状态，不写死成功；不能以单纯到达超时判成功。confirmation由服务器绑定真实请求与概念委托，不伪造数值确认。缺乏真实夹爪时可用经标注的等效载荷代理；仅真正不可实现时 ready=false、blocking问题。优先复用现有工作负载适配器。'
+        '按 Skill 生成可以实现的场景方案。input.assumption_policy=concept 时已委托常规补齐并优先试算：读取 concept-trial.md，轮数/节拍/工具/环境/摩擦/判据/控制策略不完整时自行选常规值并写入 assumptions/physics，不把一般缺项当 blocking_issues。默认一轮、低速平滑、每件5s左右起步和约1s稳定；总时限按物品数量与限速确定（五件至少预留35s，遵守服务器上限），不要统一限制为10s。默认执行用户原任务，不允许自动降级为 load_proxy；缺少真实夹爪时可采用明确标注的理想夹持，但必须实际搬动物品。仅用户明确选择 execution_scope=load_proxy 时可运行代理。missing_inputs 仅作后续建议，blocking_issues 只放模型不可读/无法编译/拓扑等真正执行阻塞。不要因上游部分姿态碰撞未通过就立即放弃，可在限位内规划安全场景起点并记录。保留用户明确值。previous_task 是上一场景，上述描述可以是“速度减半、物体改1kg”等增量修改，未修改项沿用。strict 模式仍需关键参数齐备并等待审阅。来源写真实相对路径；mode=headless+浏览器回放。':
+        '按 approved-task.json 的场景方案实现 task_contract.json、scene、assets、plan/strategy.json、code/task.py，读取 inspection、concept-trial.md、scene-strategy.md 与相关适配器。概念模式已授权补齐常规参数，不因普通物理缺项返回 ready=false；用实际具体值写 assumptions、资产清单和合同，执行 scope 和物品数量/最大质量以服务器 task_requirements 为准，不能改为代理；物品搬运须按 object-transfer.md 实现 task_acceptance，实际动态物品、接近捕获、抬升、搬运、释放、落位及独立状态验收。若 repair_feedback 存在，依据真实诊断修复一次：只改项目场景/代码/受委托假设，不删除碰撞、不改原模型、不突破用户硬约束。robot_joints="all"，mode="headless"，output_root="runs"，cycles/max_time_s 必须等于给定计划；保留原驱动限幅、安装与全关节测点，已有负载不重复添加。原 source 和 Skill 只读；任务场景可在限位内选可行初姿态并记录，用户明确要求的起点除外。不要执行 run_task/preflight/analyze 或伪造报告；控制器不得覆写 qpos/qvel/time 或调用 mj_step。evaluate 和正负例判据须来自物理状态，不写死成功；不能以单纯到达超时判成功。confirmation由服务器绑定真实请求与概念委托，不伪造数值确认。缺乏真实夹爪时用明确标注的理想夹持，并实际搬运动态物体；仅 execution_scope=load_proxy 时允许等效载荷代理；仅真正不可实现时 ready=false、blocking问题。优先复用现有工作负载适配器。'
 },
-  },agentEnv(env));
+  },agentEnv(env));}catch(err){if(err.message==='SKILL_TIMEOUT')throw error(`场景 Agent 构建超时（${sceneAgentTimeout(job.input,operation,env)/1000} 秒），本次任务尚未完成，不会切换为载荷代理。`,'SCENE_AGENT_TIMEOUT');throw err;}
   const info=await stat(outputPath);if(info.size>1024*1024)throw error('Agent 返回过大。','INVALID_AGENT_RESULT');
   return json(outputPath);
 }
@@ -131,6 +135,7 @@ export async function createScenePlan(raw,env=process.env){
   }
   const health=await sceneStatus(env);if(!health.configured)throw error(health.message,'AGENT_NOT_CONFIGURED');
   let previous=null;if(input.previous_job_id){try{const prior=await getSceneJob(input.previous_job_id,env);if(prior.input.model_id===input.model_id)previous={id:prior.id,input:prior.input,plan:prior.plan,result_summary:prior.result?.measured??null};else input.previous_context_ignored='different_model_version';}catch{input.previous_context_unavailable=true;}}
+  input.task_requirements=taskRequirements(input,previous?.input);
   assertAvailable();
   const job={id:randomUUID(),input,model,previous,env,created_at:new Date().toISOString(),events:[],controller:new AbortController()};
   job.directory=path.join(sceneRoot(env),'jobs',job.id);jobs.set(job.id,job);
@@ -192,9 +197,29 @@ async function startSceneRun(job,authorization){
       const contract=await json(path.join(project,'task_contract.json'));
       if(contract.mode!=='headless'||contract.cycles!==job.plan.cycles||contract.max_time_s!==job.plan.max_time_s||contract.output_root!=='runs'||contract.robot_joints!=='all'||contract.schema_version!=='1.1')throw error('任务合同与已批准的运行范围不一致。','INVALID_AGENT_RESULT');
       for(const key of ['scene','adapter','asset_manifest','strategy_file'])await containedFile(project,contract[key]);
+      const timingFile=path.join(project,'timing-budget.json');
+      await pythonStep(job,[path.join(skill,'scripts/timing_budget.py'),'--project',project,'--out',timingFile],'核对路径、等待和仿真时限');
+      const timing=await json(timingFile);
+      if(timing.status==='failed'){
+        const maximum=Number(env.ARM_SCENE_MAX_SIM_SECONDS||120);
+        if(!isConcept(job.input)||job.input.max_time_s!==null||timing.required_time_s>maximum)throw Error(`路径和等待至少需要 ${timing.required_time_s.toFixed(2)} 秒，当前时限 ${contract.max_time_s} 秒；请重新规划或修改明确的时间约束。`);
+        const previous=contract.max_time_s,next=Math.min(maximum,Math.ceil(timing.required_time_s+1));
+        job.plan.max_time_s=contract.max_time_s=next;contract.timing.max_time_s=next;
+        const note=`按实际路径及等待预算自动将仿真时限由 ${previous} 秒调整为 ${next} 秒；用户未指定节拍。`;
+        contract.assumptions=[...(contract.assumptions??[]),note];job.plan.assumptions.push(note);
+        evidence.timing_adjustment={previous_s:previous,current_s:next,required_s:timing.required_time_s,source:'timing-budget.json'};
+        job.plan_sha256=digest(job.plan);evidence.plan_sha256=job.plan_sha256;
+        await writeJSON(path.join(job.directory,'plan.json'),job.plan);
+        await writeJSON(path.join(job.directory,'approval.json'),evidence);
+        await writeJSON(path.join(job.directory,'approved-task.json'),evidence);
+        await writeJSON(timingFile,{...timing,status:'passed',available_time_s:next,adjustment:evidence.timing_adjustment});
+      }
       assumptions=[...new Set([...job.plan.assumptions,...(prepared.assumptions??[]),...(contract.assumptions??[])].map(value=>typeof value==='string'?value:JSON.stringify(value)))];
       if(prepared.simulation_scope&&!['task','load_proxy'].includes(prepared.simulation_scope))throw error('准备阶段仿真范围无效。','INVALID_AGENT_RESULT');
       contract.simulation_scope=prepared.simulation_scope??job.plan.simulation_scope;
+      assertExecutionScope(contract.simulation_scope,job.input);
+      contract.task_requirements=job.input.task_requirements??taskRequirements(job.input);
+      contract.require_goal_tests=true;
       contract.assumption_policy=job.input.assumption_policy??'strict';contract.assumptions=assumptions;
       if(isConcept(job.input))contract.assumption_authorization={kind:'delegated_concept_defaults',evidence,scope:conceptPolicy(job.input,env).authorization};
       await writeJSON(path.join(project,'assumptions.json'),{policy:contract.assumption_policy,assumptions,user_input:job.input});
@@ -207,7 +232,7 @@ async function startSceneRun(job,authorization){
       if(!(await json(preflight)).ok)throw Error('场景预检未通过。');
           break;
         }catch(err){
-          if(!isConcept(job.input)||attempt>=1||job.controller.signal.aborted)throw err;
+          if(!isConcept(job.input)||attempt>=1||job.controller.signal.aborted||err.code==='SCENE_AGENT_TIMEOUT')throw err;
           const repair_feedback={attempt:1,error:String(err.message).slice(-3000),logs_directory:path.join(project,'logs'),instruction:'在已委托的常规假设范围内修复项目代码、场景或未指定的起点；保留诊断，不修改源模型或删除碰撞/限幅检查。'};
           await writeJSON(path.join(job.directory,'approved-task.json'),{...evidence,repair_feedback});
           await stage(job,'preparing','预检或场景准备未通过，Agent 正在自动修复一次');
@@ -228,7 +253,8 @@ async function startSceneRun(job,authorization){
       job.result={assumption_policy:job.input.assumption_policy??'strict',simulation_scope:prepared.simulation_scope??job.plan.simulation_scope,assumptions,follow_up_questions:job.plan.follow_up_questions??[],measured:result,load_coverage:coverage,load_spectrum:spectrum,joint_exports:jointExports,run_path:path.relative(project,run),replay_available:replayAvailable,replay_error:replayError,
         preparation_notes:prepared.limitations,
         limitations:['本次只覆盖所记录模型、实际假设和工况，不代表实机、寿命或全工作空间验收。','网页回放来自实测姿态，不代表官方 WebViewer 实时交互已验收。'],artifacts:await artifacts(project)};
-      await stage(job,result.status==='passed'?'completed':'simulation_failed',result.status==='passed'?'实际任务通过，回放与载荷记录已生成':'任务未通过，保留本次实际记录与失败证据');
+      const proxy=job.result.simulation_scope==='load_proxy';
+      await stage(job,result.status==='passed'?(proxy?'proxy_completed':'completed'):'simulation_failed',result.status==='passed'?(proxy?'载荷代理试算完成，原场景任务未完成':'任务验收通过，回放与载荷记录已生成'):'任务未通过，保留本次实际记录与失败证据');
     }catch(err){await failJob(job,err);}
   })();return publicJob(job);
 }
@@ -239,6 +265,7 @@ export {listSceneModels};
 export async function refreshSceneExports(id,env=process.env){
   const job=await getSceneJob(id,env);
   if(active.has(job.status))throw error('请等待本次实际运行结束后整理导出。','BUSY');
+  if(job.archivePromise)throw error('报告与视频正在打包，请稍后再整理导出。','BUSY');
   if(job.exportPromise)return job.exportPromise;
   if(!job.result?.run_path)throw error('本任务尚无可整理的实际运行记录。');
   const work=(async()=>{
@@ -250,7 +277,7 @@ export async function refreshSceneExports(id,env=process.env){
     const skill=path.resolve(job.env.ARM_SCENE_SKILL_DIR||skillDefault);
     try{
       await runProcess(scenePython(job.env),[path.join(skill,'scripts/joint_exports.py'),run],
-        {cwd:project,env:{...job.env,PYTHONDONTWRITEBYTECODE:'1'},timeoutMs:180000,maxBuffer:1024*1024});
+        {cwd:project,env:{...job.env,PYTHONDONTWRITEBYTECODE:'1'},timeoutMs:360000,maxBuffer:1024*1024});
     }finally{
       job.result.joint_exports=await readIf(path.join(run,'reports/joint_exports.json'));
       job.result.artifacts=await artifacts(project);await save(job);
@@ -262,16 +289,23 @@ export async function refreshSceneExports(id,env=process.env){
 }
 
 export async function sceneArchive(id,env=process.env){
-  const job=await getSceneJob(id,env);if(active.has(job.status)||job.exportPromise)throw error('任务或数据导出仍在运行，请完成后下载完整记录。');
-  const output=path.join(job.directory,'scene-records.zip');
-  const script=`import os,sys,zipfile
-from pathlib import Path
-root=Path(sys.argv[1]).resolve()
-with zipfile.ZipFile(sys.argv[2],'w',zipfile.ZIP_DEFLATED) as z:
- for folder,dirs,files in os.walk(root,followlinks=False):
-  dirs[:]=[d for d in dirs if not (Path(folder)/d).is_symlink() and d!='__pycache__']
-  for name in files:
-   file=Path(folder)/name
-   if not file.is_symlink() and file.is_file() and file.resolve().is_relative_to(root):z.write(file,file.relative_to(root))`;
-  await runProcess(scenePython(env),['-c',script,path.join(job.directory,'project'),output],{timeoutMs:60000});return output;
+  const job=await getSceneJob(id,env);
+  if(active.has(job.status)||job.exportPromise)throw error('任务或数据导出仍在运行，请完成后下载报告。','BUSY');
+  if(job.archivePromise)return job.archivePromise;
+  if(!job.result?.run_path)throw error('本任务尚无可下载的报告。');
+  const output=path.join(job.directory,'scene-report.zip');
+  const work=(async()=>{
+    const configured=Number(job.env.ARM_SCENE_ARCHIVE_TIMEOUT_MS||600000);
+    const timeoutMs=Number.isFinite(configured)&&configured>0?configured:600000;
+    const script=fileURLToPath(new URL('./scene-archive.py',import.meta.url));
+    try{
+      await runProcess(scenePython(job.env),[script,path.join(job.directory,'project'),output,'--report-run',job.result.run_path],{timeoutMs,env:job.env});
+      return output;
+    }catch(err){
+      if(err.message==='SKILL_TIMEOUT')throw error('报告与视频打包超时；原始记录仍保留，请稍后重试或提高服务器 ARM_SCENE_ARCHIVE_TIMEOUT_MS。','ARCHIVE_FAILED');
+      throw err;
+    }
+  })();
+  job.archivePromise=work;
+  try{return await work;}finally{job.archivePromise=null;}
 }

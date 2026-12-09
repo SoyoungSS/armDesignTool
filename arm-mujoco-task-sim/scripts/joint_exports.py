@@ -1,6 +1,5 @@
 """Build offline all-joint HTML and lossless per-module CSVs from one measured run."""
 import argparse
-import base64
 import csv
 import hashlib
 from html import escape
@@ -11,7 +10,6 @@ import os
 from pathlib import Path
 import re
 import tempfile
-from urllib.parse import quote
 import xml.etree.ElementTree as ET
 
 VERSION = '1.0'
@@ -128,10 +126,15 @@ def export(run):
                         raise ValueError('Export target escapes run')
                     target.parent.mkdir(parents=True, exist_ok=True)
                     os.replace(file, target)
+            for obsolete in ['effort_cycle.png', 'effort_cycle.svg', 'trajectory.png']:
+                path = run/'figures'/obsolete
+                if path.is_file() and not path.is_symlink():
+                    path.unlink()
             write_json(index, result)
             return result
     except Exception as exc:
         write_json(index, dict(schema_version=VERSION, status='failed', error=str(exc)))
+        (run/'index.html').write_text('<!doctype html><meta charset="utf-8"><h1>载荷评审报告整理失败</h1><p>'+escape(str(exc))+'</p>', encoding='utf-8')
         (reports/'report.html').write_text('<!doctype html><meta charset="utf-8"><h1>全关节报告整理失败</h1><p>'+escape(str(exc))+'</p>', encoding='utf-8')
         raise
 
@@ -274,55 +277,23 @@ def build(run, stage):
                    'Charts may be extrema-downsampled; exported CSVs preserve every recorded sample. RMS uses reports/load_statistics.csv time-weighted method.'])
     write_json(stage/'reports/data_dictionary.json', dictionary)
     sources = ['data/joints.csv', 'data/joint_loads.csv', 'data/actuators.csv', 'data/metadata.json',
-               'reports/result.json', 'reports/load_statistics.csv', 'input/task_contract.json']
+               'data/end_effectors.csv', 'data/object_states.csv', 'data/events.jsonl',
+               'reports/result.json', 'reports/load_statistics.csv', 'reports/load_spectrum.csv',
+               'reports/effort_speed_spectrum.csv', 'reports/load_spectrum.json',
+               'input/joint_limits_resolved.json', 'input/assets/joint_limits.json', 'input/task_contract.json']
     result = dict(schema_version=VERSION, run_id=run.name, status='partial' if partial else 'exported', frames=frame_count,
                   html='reports/report.html', wide_csv='data/joint_states_wide.csv', summary_csv='reports/joint_module_summary.csv',
                   dictionary='reports/data_dictionary.json', modules=modules, source_coverage=meta.get('load_coverage', {'status':'unverified_legacy_joint_scope'}),
                   sources_sha256={f: digest(run/f) for f in sources if (run/f).is_file()})
+    from export_video import ensure_video
+    result['video'] = ensure_video(run)
     build_html(run, stage, result, meta, dictionary, charts)
     return result
 
 
 def build_html(run, stage, index, meta, dictionary, charts):
-    task = read_json(run/'input/task_contract.json', {})
-    result = read_json(run/'reports/result.json', {})
-    def show(value):
-        return '—' if value is None else escape(str(value))
-    def link(file, title):
-        return '<a href="'+escape('../'+quote(file, safe='/'))+'">'+escape(title)+'</a>'
-    def image(chart):
-        encoded = base64.b64encode((run/chart['svg']).read_bytes()).decode('ascii')
-        return '<figure><img loading="lazy" alt="'+escape(chart['name']+' '+chart['signal'], quote=True)+'" src="data:image/svg+xml;base64,'+encoded+'"></figure>'
-    html = ['<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">',
-            '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data:; style-src \'unsafe-inline\'; base-uri \'none\'; form-action \'none\'">',
-            '<title>全关节状态与载荷报告</title><style>body{font:15px/1.7 system-ui;max-width:1250px;margin:28px auto;padding:0 20px;color:#293139}a{color:#85384c;margin-right:12px}table{border-collapse:collapse;width:100%;font-size:13px}th,td{border:1px solid #ddd;padding:7px;text-align:left}.scroll{overflow:auto}.charts{display:grid;grid-template-columns:repeat(auto-fit,minmax(330px,1fr));gap:12px}figure{margin:0}img{width:100%;height:auto}section{margin:30px 0;border-top:1px solid #ddd}summary{cursor:pointer;font-weight:600}pre{white-space:pre-wrap;overflow-wrap:anywhere}nav{position:sticky;top:0;background:#fff;padding:10px;border:1px solid #ddd}h1,h2{color:#85384c}.note{background:#f6f1f3;padding:12px}</style></head><body>',
-            '<h1>全关节状态与载荷报告</h1><p>'+escape(task.get('task_description', '未记录任务描述'))+'</p>',
-            '<p>本次运行：'+escape(index['run_id'])+'</p>',
-            '<p>任务结果：'+show(result.get('status'))+' · 结束原因：'+show(result.get('reason'))+' · 实际时长 '+show(result.get('duration_s'))+' s · 物理记录 '+str(index['frames'])+' 帧 · 关节/接口 '+str(len(index['modules']))+' 个 · 导出状态 '+index['status']+'</p>',
-            '<p>上游关节覆盖：'+show(index['source_coverage'].get('status'))+'。整理成功不自动证明未登记的关节已被记录，覆盖范围以记录元数据和 load_coverage 为准。</p>',
-            '<p class="note">本 HTML 的全部曲线已嵌入，可单文件离线查看。完整 CSV 保存在 ZIP 的 data/joint_modules/；解压整个 ZIP 后，下方数据链接可直接打开。CSV 保留全部样本，曲线可能采用保极值降采样。导出成功不等于任务成功，失败或截断工况按原结果保留。</p>',
-            '<nav>'+''.join(f'<a href="#joint-{i}">{escape(e["joint"])}</a>' for i, e in enumerate(index['modules']))+'</nav>',
-            '<h2>全关节数据</h2><p>'+link(index['wide_csv'], '全关节状态宽表 CSV')+link(index['summary_csv'], '关节模组统计 CSV')+link(index['dictionary'], '字段与单位说明 JSON')+'</p>',
-            '<div class="scroll"><table><tr><th>关节/接口</th><th>覆盖</th><th>状态样本</th><th>六维载荷样本</th><th>驱动输出绝对峰值</th><th>驱动输出时间 RMS</th><th>完整数据</th></tr>']
-    for e in index['modules']:
-        html.append('<tr>'+''.join('<td>'+v+'</td>' for v in [escape(e['joint']), e['status'], str(e['state_samples']), str(e['section_samples']), show(e['peaks'].get('effort')), show(e['effort_time_rms']), link(e['state_csv'], '模组状态 CSV')+(link(e['actuator_csv'], '执行器 CSV') if e['actuator_csv'] else '')])+'</tr>')
-    html.append('</table></div><p>旋转关节驱动输出单位 N·m，移动关节为 N；精确单位见各 CSV 的 position_unit、effort_unit。固定连接不生成虚假的角度或驱动输出。</p>')
-    for i, entry in enumerate(index['modules']):
-        html.append(f'<section id="joint-{i}" data-joint="{escape(entry["joint"], quote=True)}"><h2>{escape(entry["joint"])} · {escape(entry["joint_type"])}</h2><p>'+link(entry['state_csv'], '下载本关节完整状态 CSV')+'</p>')
-        motion = [c for c in entry['charts'] if c['signal'] in ['position', 'velocity', 'acceleration', 'effort', 'power_W']]
-        load = [c for c in entry['charts'] if c['signal'] not in ['position', 'velocity', 'acceleration', 'effort', 'power_W']]
-        html.append('<h3>位置、速度、加速度、驱动输出与功率</h3><div class="charts">'+(''.join(map(image, motion)) or '<p>没有该关节的运动状态曲线。</p>')+'</div>')
-        html.append('<details><summary>接口六维载荷曲线</summary><p>瞬时测点坐标系、测点原点、子体朝父体的符号约定；不是轴承内部载荷分配。</p><div class="charts">'+(''.join(map(image, load)) or '<p>未记录接口测点，不能补零替代。</p>')+'</div></details></section>')
-    other = [c for c in charts if c['name'] not in {e['joint'] for e in index['modules']}]
-    html.append('<section><h2>末端及其他已记录曲线</h2><details><summary>展开查看</summary><div class="charts">'+''.join(map(image, other))+'</div></details></section>')
-    files = ['data/joints.csv', 'data/joint_loads.csv', 'data/end_effectors.csv', 'data/actuators.csv', 'data/contacts.csv', 'data/diagnostics.csv',
-             'data/events.jsonl', 'reports/load_coverage.json', 'reports/load_statistics.csv', 'reports/load_spectrum.csv', 'reports/load_spectrum.json',
-             'reports/effort_speed_spectrum.csv', 'reports/limit_exceedances.csv', 'reports/goal_validation.json', 'reports/result.json']
-    html.append('<h2>附加数据与诊断</h2><p>'+''.join(link(file, file) for file in files if (run/file).is_file())+'</p>')
-    for title, value in [('实际假设', task.get('assumptions', [])), ('记录与坐标约定', dictionary), ('真实任务结果', result), ('源数据 SHA-256', index['sources_sha256'])]:
-        html.append('<details><summary>'+title+'</summary><pre>'+escape(json.dumps(value, ensure_ascii=False, indent=2))+'</pre></details>')
-    html.append('</body></html>')
-    (stage/'reports/report.html').write_text('\n'.join(html), encoding='utf-8')
+    from load_review import build as build_review
+    index['review'] = build_review(run, stage, index, meta, charts)
 
 
 if __name__ == '__main__':

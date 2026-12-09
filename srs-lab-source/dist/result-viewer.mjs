@@ -67,6 +67,9 @@ function createScene(viewport, spec) {
       body.position.fromArray(values,7*i);
       setQuaternion(body.quaternion,values,7*i+3);
     });
+    if(spec.default_gripper?.enabled&&spec.frames[index].visual_gripper){
+      spec.frames[index].visual_gripper.positions.forEach((pos,i)=>meshes[spec.default_gripper.geom_start+i].position.fromArray(pos));
+    }
     draw();
   }
   show(0);
@@ -266,6 +269,8 @@ export async function mountTaskReplay(url){
     function tick(now){elapsed+=(now-previous)/1000;previous=now;let next=index;while(next+1<frames.length&&frames[next+1].t-frames[next].t<=elapsed){elapsed-=Math.max(0,frames[next+1].t-frames[next].t);next++;}if(next!==index)show(next);if(index===frames.length-1){pause();return;}animation=requestAnimationFrame(tick);}
     play.onclick=()=>{if(playing){pause();return;}if(index===frames.length-1)show(0);playing=true;elapsed=0;previous=performance.now();play.textContent='暂停';animation=requestAnimationFrame(tick);};
     seek.oninput=()=>{pause();show(Number(seek.value));};
-    find('[data-replay-status]').textContent=`${frames.length} 个实际采样姿态 · ${spec.result?.status==='passed'?'任务通过':'任务未通过或未完成，保留实际记录'}`;show(0);
+    const hand=spec.default_gripper,handStatus=hand?.collision_validation?.status;
+    const handReview=hand?.enabled?(handStatus==='failed'?' · 夹爪外形复核未通过，需要重新规划':handStatus==='passed'?' · 夹爪外形检查通过':' · 夹爪外形尚未复核，历史通过不包含夹爪干涉验收'):'';
+    find('[data-replay-status]').textContent=`${frames.length} 个实际采样姿态 · ${spec.result?.status==='passed'?'已记录任务通过':'任务未通过或未完成，保留实际记录'}${hand?.enabled?' · '+hand.label:''}${handReview}`;show(0);
   }catch(error){if(!controller.signal.aborted)find('[data-replay-status]').textContent=error.message;}
 }

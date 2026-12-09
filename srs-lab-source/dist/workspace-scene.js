@@ -71,11 +71,13 @@ class WorkspaceScene{
   const hitJoint=event=>{
    const {left,top}=canvas.getBoundingClientRect();
    const x=event.clientX-left,y=event.clientY-top;
-   return this.jointHits?.find(point=>Math.hypot(x-point.x,y-point.y)<=point.radius);
+   const hits=this.jointHits?.filter(point=>Math.hypot(x-point.x,y-point.y)<=point.radius)??[];
+   return hits.find(point=>point.name===this.preview.selected_joint?.name)??hits[0];
   };
   canvas.onpointerdown=event=>{
    if(event.button!==0)return;
    const joint=hitJoint(event);
+   if(joint)this.options.selectJoint?.(joint.name);
    drag={x:event.clientX,y:event.clientY,joint:joint?.name,id:event.pointerId};
    canvas.setPointerCapture?.(event.pointerId);
   };

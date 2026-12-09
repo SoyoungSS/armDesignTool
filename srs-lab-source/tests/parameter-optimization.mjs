@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {optimizationInput} from './fixtures/optimization-input.mjs';
+import {optimizationInput,safeOptimizationInput} from './fixtures/optimization-input.mjs';
 import {normalizeRequest,candidateModel,sourceHash} from '../../arm-parameter-optimization/scripts/lib/request.mjs';
-import {evaluate} from '../../arm-parameter-optimization/scripts/lib/evaluate.mjs';
+import {evaluate,evaluateSingle,evaluateTrajectories} from '../../arm-parameter-optimization/scripts/lib/evaluate.mjs';
 import {sobol,dominates,fronts,optimize} from '../../arm-parameter-optimization/scripts/lib/search.mjs';
 import {makeDH,dhForward} from '../../arm-parameter-optimization/scripts/lib/dh.mjs';
 import {createConfigurationDraft,fillConceptParameters,buildConfigurationModel} from '../../shared/model/configuration.mjs';
@@ -22,17 +22,17 @@ test('request rejects missing consent, unknown dimensions, partial capabilities 
 });
 test('world installation transforms once and candidate travel limits match new dimensions',()=>{
  const raw=optimizationInput(),R=rpy([0,Math.PI/2,0]),p=[.3,.2,.5];raw.task.base_in_world={xyz_m:p,rpy_rad:[0,Math.PI/2,0]};raw.task.waypoints_world_m=raw.task.waypoints_world_m.map(v=>add(p,mv(R,v)));
- const input=normalizeRequest(raw),row=evaluate(input,[600,450]);assert.equal(row.screen_feasible,true);assert.ok(row.max_position_error_m<.001);
- const a=candidateModel(input,[600,450]),b=candidateModel(input,[600,600]);assert.deepEqual(a.model.base_in_world,raw.task.base_in_world);assert.notDeepEqual(a.model.joints[1].limits,b.model.joints[1].limits);assert.notEqual(a.model.joints[1].components[0].mass_kg,b.model.joints[1].components[0].mass_kg);assert.equal(sourceHash(raw),input.source_sha256);
+ const input=normalizeRequest(raw),row=evaluateSingle(input,[600,450]);assert.equal(row.screen_feasible,true);assert.ok(row.max_position_error_m<.001);
+ const a=candidateModel(input,[600,450]),b=candidateModel(input,[600,600]);assert.deepEqual(a.model.base_in_world,raw.task.base_in_world);assert.deepEqual(a.model.joints[1].limits,b.model.joints[1].limits);assert.notDeepEqual(a.model.joints[1].mechanical_limits,b.model.joints[1].mechanical_limits);assert.notEqual(a.model.joints[1].components[0].mass_kg,b.model.joints[1].components[0].mass_kg);assert.equal(sourceHash(raw),input.source_sha256);
 });
 test('three kernels retain all prismatic joints and reject impossible tasks, collisions and low capability',()=>{
- const raw=optimizationInput(),row=evaluate(normalizeRequest(raw),[600,450],{evidence:true});assert.equal(row.screen_feasible,true);assert.equal(row.coverage,1);assert.equal(row.joint_dynamics.length,3);assert.ok(row.joint_dynamics.every(j=>j.unit==='N'));assert.equal(row.evidence.motion.summary.duration_s,8);assert.equal(row.demand_kind,'relative_requirement');
- const impossible=structuredClone(raw);impossible.task.waypoints_world_m[1]=[50,50,50];assert.equal(evaluate(normalizeRequest(impossible),[600,450]).screen_feasible,false);
- const capacity=structuredClone(raw);capacity.capacities=Object.fromEntries(['J1','J2','J3'].map(id=>[id,{peak:.001,continuous:.001}]));assert.ok(evaluate(normalizeRequest(capacity),[600,450]).failures.includes('drive_capacity'));
- const collision=structuredClone(raw);collision.task.obstacles=[{center_m:[0,0,.1],radius_m:1}];assert.ok(evaluate(normalizeRequest(collision),[600,450]).failures.includes('proxy_collision'));
+ const raw=optimizationInput(),row=evaluateSingle(normalizeRequest(raw),[600,450],{evidence:true});assert.equal(row.screen_feasible,true);assert.equal(row.coverage,1);assert.equal(row.joint_dynamics.length,3);assert.ok(row.joint_dynamics.every(j=>j.unit==='N'));assert.equal(row.evidence.motion.summary.duration_s,8);assert.equal(row.demand_kind,'relative_requirement');
+ const impossible=structuredClone(raw);impossible.task.waypoints_world_m[1]=[50,50,50];assert.equal(evaluateSingle(normalizeRequest(impossible),[600,450]).screen_feasible,false);
+ const capacity=structuredClone(raw);capacity.capacities=Object.fromEntries(['J1','J2','J3'].map(id=>[id,{peak:.001,continuous:.001}]));assert.ok(evaluateSingle(normalizeRequest(capacity),[600,450]).failures.includes('drive_capacity'));
+ const collision=structuredClone(raw);collision.task.obstacles=[{center_m:[0,0,.1],radius_m:1}];assert.ok(evaluateSingle(normalizeRequest(collision),[600,450]).failures.includes('proxy_collision'));
 });
 test('search returns only reproducibly refined models or no recommendation without relaxing constraints',async()=>{
- const input=normalizeRequest(optimizationInput()),a=await optimize(input),b=await optimize(input);assert.equal(a.status,'completed');assert.ok(a.verified.length);assert.equal(a.recommended_id,b.recommended_id);assert.deepEqual(a.verified,b.verified);assert.ok(a.verified.every(v=>v.verified&&a.models[v.id]));assert.ok(a.rechecks.every(v=>!v.passed||v.heavy.screen_feasible&&v.independent.screen_feasible));
+ const input=normalizeRequest(safeOptimizationInput()),a=await optimize(input),b=await optimize(input);assert.equal(a.status,'completed');assert.ok(a.verified.length);assert.equal(a.recommended_id,b.recommended_id);assert.deepEqual(a.verified,b.verified);assert.ok(a.verified.every(v=>v.verified&&a.models[v.id]));assert.ok(a.rechecks.every(v=>!v.passed||v.heavy.screen_feasible&&v.independent.screen_feasible));
  const bad=optimizationInput();bad.task.waypoints_world_m[1]=[50,50,50];const none=await optimize(normalizeRequest(bad));assert.equal(none.status,'no_feasible_solution');assert.equal(none.recommended_id,null);assert.deepEqual(none.models,{});
 });
 for(const template_id of ['serial6','srs7','scara4','cartesian3','custom_serial'])test(template_id+' DH with fixed transforms reproduces public FK',()=>{
@@ -45,16 +45,16 @@ test('random suite is reproducible, varies its poses and seed, and stays fixed a
  const raw=optimizationInput();raw.task={mode:'random',trajectory_count:4};const normalized=normalizeRequest(raw),a=prepareRandomSuite(normalized),b=prepareRandomSuite(normalized);
  assert.equal(a.task.trajectory_suite.length,4);assert.deepEqual(a.task.trajectory_suite,b.task.trajectory_suite);assert.notEqual(a.task.trajectory_suite[0].coarse[0].position_world_m.join(','),a.task.trajectory_suite[1].coarse[0].position_world_m.join(','));
  assert.equal(normalized.task.trajectory_suite,undefined);const digest=a.task.suite_metadata.suite_sha256;
- const good=evaluate(a,[600,450]);assert.equal(good.screen_feasible,true);assert.equal(good.passed_trajectory_count,4);assert.equal(good.skipped_trajectory_count,0);assert.equal(good.trajectory_results.length,4);
- const different=evaluate(a,[620,460]);assert.equal(different.trajectory_count,4);assert.equal(a.task.suite_metadata.suite_sha256,digest);
+ const good=evaluateTrajectories(a,[600,450]);assert.equal(good.screen_feasible,true);assert.equal(good.passed_trajectory_count,4);assert.equal(good.skipped_trajectory_count,0);assert.equal(good.trajectory_results.length,4);
+ const different=evaluateTrajectories(a,[620,460]);assert.equal(different.trajectory_count,4);assert.equal(a.task.suite_metadata.suite_sha256,digest);
  const changed=structuredClone(raw);changed.task.random_seed=43;assert.notEqual(prepareRandomSuite(normalizeRequest(changed)).task.suite_metadata.suite_sha256,digest);
- const short=evaluate(a,[10,10]);assert.equal(short.screen_feasible,false);assert.ok(short.skipped_trajectory_count>0);assert.equal(short.evaluated_trajectory_count+short.skipped_trajectory_count,4);
+ const short=evaluateTrajectories(a,[10,10]);assert.equal(short.screen_feasible,false);assert.ok(short.skipped_trajectory_count>0);assert.equal(short.evaluated_trajectory_count+short.skipped_trajectory_count,4);
 });
 
 test('random optimization needs no manual task points and every verified candidate passes the complete suite',async()=>{
- const raw=optimizationInput();raw.task={mode:'random',trajectory_count:3};const result=await optimize(normalizeRequest(raw));
+ const raw=safeOptimizationInput();raw.task={mode:'random',trajectory_count:3,minimum_sigma:0};const result=await optimize(normalizeRequest(raw));
  assert.equal(result.status,'completed');assert.equal(result.trajectory_suite.count,3);assert.ok(result.verified.length);
  for(const row of result.verified){assert.equal(row.trajectory_count,3);assert.equal(row.passed_trajectory_count,3);assert.equal(row.evaluated_trajectory_count,3);assert.equal(row.skipped_trajectory_count,0);assert.ok(row.trajectory_results.every(r=>r.screen_feasible));}
- const defaults=optimizationInput();defaults.task={mode:'random'};assert.equal(normalizeRequest(defaults).task.trajectory_count,20);
+ const defaults=optimizationInput();defaults.task={mode:'random'};assert.equal(normalizeRequest(defaults).task.trajectory_count,100);
  const invalid=structuredClone(raw);invalid.task.trajectory_count=2.5;assert.throws(()=>normalizeRequest(invalid),/整数/);
 });

@@ -219,9 +219,13 @@ function sharedCriticalView(){
  if(!joints.length)return '';
  const selected=joints.find(joint=>joint.name===criticalJoint)??joints[0];
  return card('三维临界姿态预览',`<div class="card-body">
-   <div class="actions-row"><label for="criticalPosePick">关节</label>
+   <div class="actions-row"><label for="criticalPosePick">临界载荷工况</label>
    <select id="criticalPosePick">${joints.map(joint=>`<option value="${esc(joint.name)}" ${joint===selected?'selected':''}>${esc(joint.name)} · ${fmt(joint.maxTorqueNm,3)} ${esc(joint.effortUnit)}</option>`).join('')}</select>
    <button class="button" id="criticalReset" disabled>恢复临界姿态</button></div>
+   <div class="actions-row"><label for="criticalJointPick">调整关节</label><select id="criticalJointPick" disabled aria-label="选择需要调整的关节"></select>
+   <label for="criticalJointRange">角度 / 位移</label><input id="criticalJointRange" type="range" disabled style="width:240px" aria-label="调整所选关节角度或位移">
+   <input id="criticalJointNumber" type="number" disabled title="输入数值后按 Enter 或移出输入框应用" style="width:110px" aria-label="所选关节角度或位移数值"><span id="criticalJointLimits"></span></div>
+   <p>共点关节可能共用轴心；可从“调整关节”选择后拖动三维图中的轴心，或拖动滑条查看姿态。轴心重合不等于实体碰撞。</p>
    <p id="criticalPoseValues"></p><canvas id="criticalScene" aria-label="最大已检查保持载荷对应的三维姿态"></canvas>
    <p id="criticalSceneStatus" role="status">显示所选关节最大已检查保持载荷对应的姿态。拖动关节调整姿态，拖动空白处旋转视角，滚轮缩放。外壳为示意几何。</p>
  </div>`);
@@ -235,9 +239,29 @@ async function setupCriticalScene(){
    if(canvas!==$('#criticalScene'))return;
    const previous=criticalScene;
    const initial=replay.preview();
-   let q=replay.initial.slice();
+   let q=replay.initial.slice(),selectedName=joint;
    const values=$('#criticalPoseValues'),reset=$('#criticalReset'),status=$('#criticalSceneStatus');
    const help=status.textContent;
+   const pick=$('#criticalJointPick'),range=$('#criticalJointRange'),number=$('#criticalJointNumber'),limitLabel=$('#criticalJointLimits');
+   pick.innerHTML=replay.joints.map(item=>`<option value="${esc(item.name)}">${esc(item.name)} · ${item.type==='prismatic'?'移动':'旋转'}</option>`).join('');
+   [pick,range,number].forEach(control=>control.disabled=false);
+   function updateSelected(){
+     const index=replay.joints.findIndex(item=>item.name===selectedName),item=replay.joints[index];
+     const factor=item.type==='prismatic'?1000:180/Math.PI,unit=item.type==='prismatic'?'mm':'°';
+     pick.value=selectedName;
+     for(const control of [range,number]){control.min=String(item.limits[0]*factor);control.max=String(item.limits[1]*factor);control.step='0.1';control.value=String(Number((q[index]*factor).toFixed(3)));}
+     limitLabel.textContent=`${unit} · 范围 ${fmt(item.limits[0]*factor,2)} ～ ${fmt(item.limits[1]*factor,2)} ${unit}`;
+   }
+   function selectJoint(name){
+     if(!replay.joints.some(item=>item.name===name))return;
+     selectedName=name;criticalScene.preview=replay.preview(q,name);criticalScene.render();updateSelected();
+   }
+   function setValue(index,value){
+     if(!Number.isFinite(value))return;
+     const {limits:[min,max]}=replay.joints[index];q[index]=Math.max(min,Math.min(max,value));
+     selectedName=replay.joints[index].name;updateValues();updateSelected();
+     status.textContent='手动预览姿态。结果表仍显示 Skill 计算的临界载荷。';
+   }
    function updateValues(){
      values.textContent=replay.joints.map(({name,type},i)=>{
        const linear=type==='prismatic';
@@ -246,23 +270,25 @@ async function setupCriticalScene(){
    }
    criticalScene=new WorkspaceScene(canvas,{points:[]},initial,{
      fitPositions:initial.nodes_world_m,solidLinks:true,
+     selectJoint,
      dragJoint(name,delta){
        const index=replay.joints.findIndex(item=>item.name===name);
        const {type,limits:[min,max]}=replay.joints[index];
        const step=type==='prismatic'?delta*(max-min)/Math.PI:delta;
-       q[index]=Math.max(min,Math.min(max,q[index]+step));
-       updateValues();
-       status.textContent='手动预览姿态。结果表仍显示 Skill 计算的临界载荷。';
+       setValue(index,q[index]+step);
        return replay.preview(q,name);
      },
    });
-   updateValues();
+   pick.onchange=()=>selectJoint(pick.value);
+   const edit=event=>{if(!event.target.value.trim())return;const index=replay.joints.findIndex(item=>item.name===selectedName),factor=replay.joints[index].type==='prismatic'?1000:180/Math.PI;setValue(index,Number(event.target.value)/factor);criticalScene.preview=replay.preview(q,selectedName);criticalScene.render();};
+   range.oninput=edit;number.onchange=edit;
+   updateValues();updateSelected();
    reset.disabled=false;
    reset.onclick=()=>{
      q=replay.initial.slice();
-     criticalScene.preview=initial;
+     criticalScene.preview=replay.preview(q,selectedName);
      criticalScene.render();
-     updateValues();
+     updateValues();updateSelected();
      status.textContent=help;
    };
    if(previous){

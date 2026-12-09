@@ -77,6 +77,14 @@
             "minItems": 2,
             "maxItems": 2
           },
+          "mechanical_limits": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 2,
+            "maxItems": 2
+          },
           "simulation_limits": {
             "type": "object",
             "properties": {

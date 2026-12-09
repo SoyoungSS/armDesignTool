@@ -52,6 +52,13 @@ def mating_regions(n, parts):
                                      bore_radius_m=parts[a].bore,
                                      axial_half_length_m=parts[a].half[2],
                                      basis='joint_layout generated annular stator and coaxial output shaft')
+        if j['type'] == 'revolute':
+            a = j['parent'] + '/' + prefix + '_stator'
+            b = j['child'] + '/' + prefix + '_output_plate'
+            if a in parts and b in parts and parts[a].bore and parts[b].role == 'rotor' and parts[b].kind == 'cylinder':
+                pairs[(a,b)] = dict(joint=prefix, kind='bearing_face', frame=a,
+                                     maximum_face_gap_m=n.get('joint_layout',{}).get('clearance_m',.002)*1.5,
+                                     basis='generated coaxial stator and output bearing plate; contact allowed, penetration forbidden')
         if j['type'] == 'prismatic':
             a, b = j['parent'] + '/rail', j['child'] + '/slider'
             if a in parts and b in parts:
@@ -68,6 +75,10 @@ def in_fit(region, a, b, Ta, Tb, tolerance):
         return False
     if region['kind'] == 'shaft_in_bore':
         return np.linalg.norm(relative[:2]) + b.half[0] <= region['bore_radius_m'] + tolerance
+    if region['kind'] == 'bearing_face':
+        gap = abs(relative[2]) - a.half[2] - b.half[2]
+        return (np.linalg.norm(relative[:2]) <= tolerance and b.half[0] <= a.half[0]+tolerance
+                and -tolerance <= gap <= region['maximum_face_gap_m']+tolerance)
     cross_section = np.abs(Tb[:3,:2].T @ Ta[:3,:2]) @ a.half[:2]
     return (np.linalg.norm(relative[:2]) <= tolerance and
             abs(relative[2]) <= a.half[2] + tolerance and

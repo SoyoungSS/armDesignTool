@@ -36,7 +36,8 @@ def strategy_errors(strategy, policy):
 
 
 def validate(c, project=None):
-    errors = []
+    from object_contract import errors as object_errors
+    errors = object_errors(c)
     assumption_policy = c.get('assumption_policy', 'strict')
     if assumption_policy not in ('strict', 'concept'):
         errors.append('Unknown assumption_policy')

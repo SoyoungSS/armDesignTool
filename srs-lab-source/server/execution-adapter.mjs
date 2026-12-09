@@ -14,7 +14,7 @@ export function executionConfiguration(env=process.env){
 
 // Both the local runner and agent bridge receive commands exclusively from server code.
 // No shell parsing. A process group lets cancellation stop a bridge and its local children.
-export function runProcess(command,args,{cwd,signal,timeoutMs=120000,stdin,maxBuffer=2*1024*1024,processGroup=true,env=process.env}={}){
+export function runProcess(command,args,{cwd,signal,timeoutMs=120000,stdin,maxBuffer=2*1024*1024,processGroup=true,env=process.env,onOutput}={}){
   return new Promise((resolve,reject)=>{
     signal?.throwIfAborted();
     const grouped=processGroup&&process.platform!=='win32';
@@ -27,6 +27,7 @@ export function runProcess(command,args,{cwd,signal,timeoutMs=120000,stdin,maxBu
     const cleanup=()=>{clearTimeout(timer);signal?.removeEventListener('abort',cancel);};
     const collect=key=>chunk=>{
       if(key==='stdout')stdout+=chunk;else stderr+=chunk;
+      try{onOutput?.(key,chunk);}catch(error){failure=error;kill();}
       if(Buffer.byteLength(stdout)+Buffer.byteLength(stderr)>maxBuffer){failure=Error('SKILL_OUTPUT_TOO_LARGE');kill();}
     };
     child.stdout.on('data',collect('stdout'));child.stderr.on('data',collect('stderr'));
@@ -34,7 +35,7 @@ export function runProcess(command,args,{cwd,signal,timeoutMs=120000,stdin,maxBu
     child.on('error',error=>{cleanup();reject(error);});
     child.on('close',code=>{
       cleanup();
-      if(failure){reject(failure);return;}
+      if(failure){Object.assign(failure,{stdout,stderr});reject(failure);return;}
       if(code!==0){
         const error=Error(`SKILL_FAILED_${code}: ${(stderr||stdout).slice(-8192)}`);
         Object.assign(error,{stdout,stderr,code});

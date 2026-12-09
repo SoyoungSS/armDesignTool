@@ -345,7 +345,7 @@ scene.plan 结果是 schema_name=arm-scene-plan、schema_version=1.0，含 summa
 
 ## 11. 综合参数优化
 
-网页新增“综合参数优化”，调用同仓 `arm-parameter-optimization` 的确定性 Node.js CLI，复用已有三个分析内核；无需安装 SciPy/pymoo/Python，也不消耗 Agent 调用额度。部署需保留该 Skill、三个分析 Skill 和 shared 的相对目录。
+网页新增“综合参数优化”，调用同仓 `arm-parameter-optimization` 的确定性 Node.js CLI，复用已有三个分析内核；无需 SciPy/pymoo，也不消耗 Agent 调用额度。强制几何复核需 Python + NumPy 及同仓模型生成 Skill；优先复用项目仿真解释器，可设置 ARM_OPTIMIZATION_PYTHON。部署需保留优化、三个分析、模型生成 Skill 和 shared 的相对目录；缺几何依赖时必须失败，不跳过验收。
 
 服务器可配置：
 
@@ -358,7 +358,7 @@ scene.plan 结果是 schema_name=arm-scene-plan、schema_version=1.0，含 summa
 node arm-parameter-optimization/scripts/run.mjs --input request.json --output run/result.json --report-dir run
 ```
 
-输入契约见 `arm-parameter-optimization/references/contract.md`。该接口不把自然语言当作已经计算的任务。网页默认task.mode=random，自动生成20条低速平滑工况（可设2–50条），所有候选共用同一批世界系轨迹与节拍，保存种子及批次指纹；无需手填坐标。manual兼容模式仍接收2–8个世界坐标任务点与节拍。轨迹JSON通过同一任务的/trajectories下载，完整逐轨迹分析以gzip压缩并由evidence-index.json索引。随机工况不证明实际场景任务覆盖。概念模式统一重估运动体质量，移动轴采用行程长的等效移动圆柱。没有模组能力数据时仅比较需求，不判定驱动通过。不得直接将客户端自动生成的测试工况称为用户实际场景验证。
+输入契约见 `arm-parameter-optimization/references/contract.md`。该接口不把自然语言当作已经计算的任务。网页默认task.mode=random，自动生成100条低速平滑工况（可设2–300条），所有候选共用同一批世界系轨迹与节拍，保存种子及批次指纹；无需手填坐标。manual兼容模式仍接收2–8个世界坐标任务点与节拍。轨迹JSON通过同一任务的/trajectories下载，完整逐轨迹分析以gzip压缩并由evidence-index.json索引。随机工况不证明实际场景任务覆盖。概念模式统一重估运动体质量，移动轴采用行程长的等效移动圆柱。没有模组能力数据时仅比较需求，不判定驱动通过。不得直接将客户端自动生成的测试工况称为用户实际场景验证。
 
 采纳时网页再次核对当前构型/参数与任务源快照，先通过/api/module-specs的prepare_only准备并校验三个Skill输入，成功后归档原版本、更新规格与模型并同步全部Skill输入、清空旧分析。准备失败不替换原工程；成功后各分析页面需重新计算，仿真模型仍需重新导出。服务仍需既有反向代理鉴权与访问控制，优化API本身不新增账号系统。
 
@@ -374,3 +374,32 @@ node arm-parameter-optimization/scripts/run.mjs --input request.json --output ru
 
 
 几何自动修复升级为 checked-export-v2：运动学中心距/轴系、tip、初始姿态、限位和物理参数锁定。首次解析出的质量/质心/惯量（包括原几何估算结果）会固定，后续不按新外壳重估；同一物理模型的驱动解析值必须一致。每轮尺寸最多减少20%，最低为初始40%与概念下限的较大者，详见生成 Skill；不自动改碰撞过滤/容差。达到边界仍失败时交付诊断结果，`selected_attempt` 指向保留的较好轮次，而非强制选择最后的失败修复。包内 `report/repaired_geometry.json` 保存最终几何参数；网页报告展示每项尺寸的前后值。
+
+
+场景任务执行与验收：默认 `execution_scope=task`，不得自动降级为载荷代理。网页高级选项可显式选择 `load_proxy`，该结果仅显示代理试算完成。服务器从物品任务描述建立受保护的 `task_requirements`（物品数、最大单件质量、原始 tool_frame 等），准备阶段不可覆盖；信息不足由 Agent 按常规补齐，但不能降低用户已有要求。增量描述沿用前一任务的物品要求。
+
+实际分拣/抓放合同按 `arm-mujoco-task-sim/references/object-transfer.md` 填写 `task_acceptance`。内置 ObjectTransfer 独立读取物品 freejoint、实际质量、TCP/weld、离台、移动、释放、目标误差及台面承载接触/稳定性；Controller 自报成功不能覆盖独立失败。原 TCP 的所属刚体和局部位姿会与源模型核对，理想抓取偏置最大50 mm，禁止把遥远抓取点或固定方块当作实际接近。结果额外输出 `reports/task_acceptance.json` 和 `data/object_states.csv`。失败仍导出实际载荷并保留原运行，不把导出成功等同于任务成功。旧 `load_proxy` 记录不覆盖原文件，但 API/UI 重新标明原任务未完成。
+
+
+实际物品任务的默认构建预算按数量增加：规划300秒，准备阶段300+每件60秒（上限900秒；五件600秒）。`ARM_SCENE_AGENT_TIMEOUT_MS` 可显式覆盖。构建超时明确报告未完成，不把纯超时当作场景错误反复自动修复，不降级代理。物理仿真时限独立：未指定时五件至少预留35秒；用户明确给出的时限保留，超时不算成功。
+
+
+综合参数优化增加第四目标：固定任务区域体素中心的多朝向IK可达率。默认27个体素中心×8种朝向；不同构型按其可控姿态域评价，纯平移不误报六维灵巧性。所有候选使用相同点/朝向，结果对IK解进行生成器零件包络、声明球障碍、骨架净距与奇异阈值筛选；该目标实际影响四维Pareto排序和推荐。每候选每阶段计算一次，避免对100条轨迹重复；dexterity-suite.json保存固定比较域，候选证据中有dexterity_analysis和dexterity_eligibility。结果JSON、CSV与HTML包含灵巧指标。100条工况与额外IK增加计算时间，超时/取消仍按原任务机制处理，不把未检查项标为通过。
+
+
+### 场景仿真运行前检查（2026-12-07）
+
+离散计划在合同 `timing.schedule_file`（兼容 `timing.path`）声明 JSON `segments`，每段提供 `duration_s`/`duration`，有 `gate` 时提供 `wait_budget_s`/`gate_slack`。额外稳定预算为 `timing.settling_budget_s`；多轮声明 `schedule_scope=per_cycle` 或 `all_cycles`。控制器读取同一数据，阶段切换预留 dt 取整误差。`timing_budget.py` 与 Session 在运行前检查；用户未指定时限且采用概念模式时，后端可按实际预算自动延长至 `ARM_SCENE_MAX_SIM_SECONDS` 上限，修改依据保存在 approval/plan 中。明确给定的时限不自动突破。
+
+Session 新增独立模型上的一次初始控制调用，保存 `reports/control_probe.json`，捕捉 MuJoCo API 不兼容及非法状态写入。MuJoCo 4 的质量矩阵接口为 `mj_fullM(model,data,matrix)`；不使用旧版 `data.qM`。这不替代后续物理试跑和独立任务验收。
+
+默认 Codex 场景桥接将输出持续写入项目 `logs/agent-plan.log`、`logs/agent-prepare.log`，构建超时后仍保留已有日志。超时不是物理不可行性结论，不能据此降级为代理。报告列表包含控制调用、时长预算和 Agent 日志。
+
+原始物理逐步 CSV 与每模组 CSV 会占用较大磁盘空间，空间消耗随 `max_time_s/dt_s` 增加。Session 在运行前生成 `reports/storage_budget.json` 的保守记录/导出估算，运行中每1000步复查256 MiB保留空间。预估不是硬容量保证；服务器应为场景存储挂载独立大容量卷。空间不足应扩容或按保留策略归档，不能未经说明删掉用户记录或粗化物理步长。更改步长应记录并做细步长对照与接触/驱动/验收复查。
+
+
+### 参数优化的几何与工作限位硬门
+
+默认 `safety.limit_mode=keep` 保留现有工作限位，尺寸不再能容纳原工作范围时淘汰。明确选择 optimize 后才进行有限的软件工作窗口搜索；默认至少保留原活动范围50%，且固定任务与灵巧率复核仍须通过。机械极限保存在公共关节 mechanical_limits，工作限位为 limits。移动轴导轨和运动体估算仍按机械行程，不因缩小软件范围变细、变短或变轻。
+
+同仓 shared/model/simulation-input.mjs 为导出与优化共用的公共模型适配器；geometry_guard.py 调用生成器 build_geometry / Primitive / mating_regions / narrow_phase / 接触面内核。硬性检查包含工作范围边界、双轴组合、固定种子样本、静力学临界姿态及邻域、全部任务离散点及灵巧IK解。邻接异体零件不整体排除；分离净距不足或不确定时不推荐，不承诺整个关节空间或连续路径绝对安全。精查后必须有 geometry_validation.status=passed 且 fine=true；旧结果缺这项证据时不能通过 adopt 接口采纳。

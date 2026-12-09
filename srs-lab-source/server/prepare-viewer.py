@@ -10,11 +10,14 @@ import json
 import os
 from pathlib import Path
 import shutil
+import sys
 
 if os.name == "nt" and os.environ.get("ARM_SIM_SYSTEM_MSVC") == "1":
     ctypes.WinDLL(str(Path(os.environ["SystemRoot"]) / "System32/msvcp140.dll"))
 import mujoco as mj
 import numpy as np
+sys.path.insert(0, str(Path(os.environ.get('ARM_SCENE_SKILL_DIR', Path(__file__).resolve().parents[2]/'arm-mujoco-task-sim'))/'scripts'))
+from default_gripper import DefaultGripper
 
 
 def numbers(array):
@@ -65,12 +68,21 @@ def build(scene, output, replay=None, result_file=None, validation=None):
         result = json.loads(result_file.read_text(encoding="utf-8-sig"))
         if result.get("scene_sha256") and spec["source_sha256"] != result["scene_sha256"]:
             raise ValueError(f"Replay scene does not match the recorded result: {scene}")
+        contract_file = result_file.parent.parent/'input/task_contract.json'
+        gripper = DefaultGripper(model, json.loads(contract_file.read_text(encoding='utf8')), result) if contract_file.is_file() else None
         with replay.open(encoding="utf-8-sig") as stream:
             for line in stream:
                 row = json.loads(line)
                 data.qpos[:] = row["qpos"]
                 frames.append(dict(t=round(row["time_s"], 5), cycle=row["cycle"],
                                    phase=row["phase"], bodies=body_poses(model, data)))
+                if gripper and gripper.enabled:
+                    if len(frames)==1:
+                        start=len(geoms);geoms.extend(gripper.initialize(data));spec['default_gripper']=gripper.metadata(start)
+                        review=result_file.parent/'gripper_collision_review.json'
+                        spec['default_gripper']['collision_validation']=result.get('gripper_collision') or (json.loads(review.read_text()) if review.exists() else {'status':'not_evaluated'})
+                    frames[-1]['visual_gripper']=gripper.frame(data,row['time_s'],row['cycle'])
+        if gripper and not gripper.enabled:spec['default_gripper']=gripper.metadata(len(geoms))
         spec["result"] = {key: result.get(key) for key in
                           ("status", "reason", "steps", "duration_s", "evaluation", "collision")}
         if not frames:

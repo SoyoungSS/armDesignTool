@@ -42,7 +42,7 @@ def pack(args):
         subprocess.run([sys.executable, '-m', 'pip', '--isolated', '--disable-pip-version-check',
                         'download', '--only-binary=:all:', '--index-url', 'https://pypi.org/simple',
                         '--dest', str(folder), package + '==' + args.version, 'numpy>=2,<3',
-                        'matplotlib'], check=True)
+                        'matplotlib', 'PyOpenGL', 'imageio-ffmpeg'], check=True)
         seal_bundle(folder)
         folder.rename(destination)
     print(destination)

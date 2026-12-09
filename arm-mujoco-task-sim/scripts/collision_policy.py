@@ -35,6 +35,7 @@ class CollisionPolicy:
 
     def __init__(self, model, config):
         self.model = model
+        self.extra = None
         self.enabled = config is not None
         self.failure = None
         self.runtime_samples = self.path_samples = self.path_segments = self.path_evaluations = 0
@@ -247,6 +248,11 @@ class CollisionPolicy:
         path = state['origin'] == 'path'
         rules, lookup = self.phases[phase]
         contacts = self._contacts(data, path)
+        if self.extra is not None:
+            failure=self.extra.check(data,state)
+            if failure:
+                self.failure=failure
+                return failure
         for pair, idx in lookup.items():
             limit = rules[idx].min_clearance_m
             if limit <= 0 or pair in contacts:
@@ -354,7 +360,9 @@ class CollisionPolicy:
         pos, rot = end
         frobenius = np.linalg.norm(rot-old_rot, axis=1)
         angle = 2*np.arcsin(np.clip(frobenius/(2*math.sqrt(2)),0,1))
-        distance = np.linalg.norm(pos-old_pos, axis=1) + self.model.geom_rbound[self.path_geoms]*angle
+        radii=self.model.geom_rbound[self.path_geoms]
+        if self.extra is not None:radii=np.r_[radii,self.extra.radii]
+        distance = np.linalg.norm(pos-old_pos, axis=1) + radii*angle
         return float(np.sort(distance)[-2:].sum())
 
     def check_path(self, data, cycle, phase, sample_qpos, *, travel_bound_m, resolution_m=None):
@@ -403,7 +411,10 @@ class CollisionPolicy:
                 raise ValueError(f'{phase}: trajectory sample at {u} requires {self.model.nq} finite positions')
             probe.qpos[:] = q
             mj.mj_forward(self.model,probe)
-            return probe.geom_xpos[self.path_geoms], probe.geom_xmat[self.path_geoms]
+            positions,rotations=probe.geom_xpos[self.path_geoms],probe.geom_xmat[self.path_geoms]
+            if self.extra is not None:
+                p,r=self.extra.surfaces(probe);positions=np.concatenate([positions,p]);rotations=np.concatenate([rotations,r])
+            return positions,rotations
 
         def check(u):
             self.path_samples += 1
